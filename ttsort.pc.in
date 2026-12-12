@@ -1,0 +1,11 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=@TTSORT_PC_LIBDIR@
+includedir=@TTSORT_PC_INCLUDEDIR@
+
+Name: ttsort
+Description: Fast, formally verified constant-time SIMD sort
+Version: @PROJECT_VERSION@
+URL: https://github.com/sortforge/ttsort
+Libs: -L${libdir} -lttsort
+Cflags: -I${includedir}

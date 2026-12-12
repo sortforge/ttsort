@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="418" viewBox="0 0 1080 418" fill="#F0F6FC" role="img" aria-labelledby="title description" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" style="font-variant-numeric:tabular-nums">
+  <title id="title">Sorting speed relative to djbsort</title>
+  <desc id="description">SUPERCOP 2026, x86-64. Speed is the median cycles per element for djbsort divided by that for each implementation. At 1,024 and 65,536 elements, ttsort AVX-512 reaches 1.58× and 1.88× for int32, and 2.74× and 2.51× for int64.</desc>
+  <text x="6" y="27" font-size="20" fill="#ADB7C2">SUPERCOP 2026 (x86-64)</text>
+  <text x="318" y="27" font-size="22" font-weight="600">1,024 elements</text>
+  <text x="711" y="27" font-size="22" font-weight="600">65,536 elements</text>
+  <path d="M6 45H1074" stroke="#3D444D" stroke-width="1.5"/>
+  <g aria-label="int32">
+    <text x="6" y="86" font-size="23" font-weight="600">int32</text>
+    <text x="97" y="86" font-size="22" font-weight="600">ttsort AVX-512</text>
+    <text x="97" y="128" font-size="22" font-weight="600">ttsort AVX2</text>
+    <text x="97" y="170" font-size="22" fill="#ADB7C2">djbsort</text>
+    <text x="97" y="212" font-size="22" fill="#ADB7C2">radix256sml</text>
+    <g aria-label="1,024 elements">
+      <path d="M408.3 62v158" stroke="#6E7681" stroke-width="1.7" stroke-dasharray="4 4"/>
+      <path d="M318 78h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M318 78h142.7" stroke="#FF633E" stroke-width="10"/>
+      <circle cx="460.7" cy="78" r="10" fill="#FF633E"/>
+      <text x="681" y="86" font-size="23" font-weight="600" fill="#FF876B" text-anchor="end">1.58×</text>
+      <path d="M318 120h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M318 120h90.3" stroke="#FFDB55" stroke-width="10"/>
+      <circle cx="408.3" cy="120" r="10" fill="#FFDB55"/>
+      <text x="681" y="128" font-size="23" text-anchor="end">1.00×</text>
+      <path d="M318 162h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M318 162h90.3" stroke="#929CAA" stroke-width="8"/>
+      <circle cx="408.3" cy="162" r="8" fill="#929CAA"/>
+      <text x="681" y="170" font-size="23" text-anchor="end">1.00×</text>
+      <path d="M318 204h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M318 204h17.2" stroke="#929CAA" stroke-width="8"/>
+      <circle cx="335.2" cy="204" r="8" fill="#929CAA"/>
+      <text x="681" y="212" font-size="23" text-anchor="end">0.19×</text>
+    </g>
+    <g aria-label="65,536 elements">
+      <path d="M801.3 62v158" stroke="#6E7681" stroke-width="1.7" stroke-dasharray="4 4"/>
+      <path d="M711 78h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M711 78h169.8" stroke="#FF633E" stroke-width="10"/>
+      <circle cx="880.8" cy="78" r="10" fill="#FF633E"/>
+      <text x="1074" y="86" font-size="23" font-weight="600" fill="#FF876B" text-anchor="end">1.88×</text>
+      <path d="M711 120h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M711 120h99.4" stroke="#FFDB55" stroke-width="10"/>
+      <circle cx="810.4" cy="120" r="10" fill="#FFDB55"/>
+      <text x="1074" y="128" font-size="23" text-anchor="end">1.10×</text>
+      <path d="M711 162h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M711 162h90.3" stroke="#929CAA" stroke-width="8"/>
+      <circle cx="801.3" cy="162" r="8" fill="#929CAA"/>
+      <text x="1074" y="170" font-size="23" text-anchor="end">1.00×</text>
+      <path d="M711 204h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M711 204h59.6" stroke="#929CAA" stroke-width="8"/>
+      <circle cx="770.6" cy="204" r="8" fill="#929CAA"/>
+      <text x="1074" y="212" font-size="23" text-anchor="end">0.66×</text>
+    </g>
+  </g>
+  <g aria-label="int64">
+    <path d="M6 231H1074" stroke="#3D444D" stroke-width="1.5"/>
+    <text x="6" y="267" font-size="23" font-weight="600">int64</text>
+    <text x="97" y="267" font-size="22" font-weight="600">ttsort AVX-512</text>
+    <text x="97" y="309" font-size="22" font-weight="600">ttsort AVX2</text>
+    <text x="97" y="351" font-size="22" fill="#ADB7C2">djbsort</text>
+    <text x="97" y="393" font-size="22" fill="#ADB7C2">std::sort</text>
+    <g aria-label="1,024 elements">
+      <path d="M408.3 243v158" stroke="#6E7681" stroke-width="1.7" stroke-dasharray="4 4"/>
+      <path d="M318 259h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M318 259h247.5" stroke="#FF633E" stroke-width="10"/>
+      <circle cx="565.5" cy="259" r="10" fill="#FF633E"/>
+      <text x="681" y="267" font-size="23" font-weight="600" fill="#FF876B" text-anchor="end">2.74×</text>
+      <path d="M318 301h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M318 301h138.2" stroke="#FFDB55" stroke-width="10"/>
+      <circle cx="456.2" cy="301" r="10" fill="#FFDB55"/>
+      <text x="681" y="309" font-size="23" text-anchor="end">1.53×</text>
+      <path d="M318 343h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M318 343h90.3" stroke="#929CAA" stroke-width="8"/>
+      <circle cx="408.3" cy="343" r="8" fill="#929CAA"/>
+      <text x="681" y="351" font-size="23" text-anchor="end">1.00×</text>
+      <path d="M318 385h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M318 385h37" stroke="#929CAA" stroke-width="8"/>
+      <circle cx="355.0" cy="385" r="8" fill="#929CAA"/>
+      <text x="681" y="393" font-size="23" text-anchor="end">0.41×</text>
+    </g>
+    <g aria-label="65,536 elements">
+      <path d="M801.3 243v158" stroke="#6E7681" stroke-width="1.7" stroke-dasharray="4 4"/>
+      <path d="M711 259h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M711 259h226.7" stroke="#FF633E" stroke-width="10"/>
+      <circle cx="937.7" cy="259" r="10" fill="#FF633E"/>
+      <text x="1074" y="267" font-size="23" font-weight="600" fill="#FF876B" text-anchor="end">2.51×</text>
+      <path d="M711 301h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M711 301h131.9" stroke="#FFDB55" stroke-width="10"/>
+      <circle cx="842.9" cy="301" r="10" fill="#FFDB55"/>
+      <text x="1074" y="309" font-size="23" text-anchor="end">1.46×</text>
+      <path d="M711 343h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M711 343h90.3" stroke="#929CAA" stroke-width="8"/>
+      <circle cx="801.3" cy="343" r="8" fill="#929CAA"/>
+      <text x="1074" y="351" font-size="23" text-anchor="end">1.00×</text>
+      <path d="M711 385h271" stroke="#2B3139" stroke-width="2"/>
+      <path d="M711 385h27.1" stroke="#929CAA" stroke-width="8"/>
+      <circle cx="738.1" cy="385" r="8" fill="#929CAA"/>
+      <text x="1074" y="393" font-size="23" text-anchor="end">0.30×</text>
+    </g>
+  </g>
+</svg>

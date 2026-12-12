@@ -1,0 +1,381 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['LICENSE*', 'CITATION.cff', 'assets/**', '.github/dependabot.yml']
+  pull_request:
+    paths-ignore: ['LICENSE*', 'CITATION.cff', 'assets/**', '.github/dependabot.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Hygiene checks
+        run: python3 scripts/check_hygiene.py
+
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      c: ${{ steps.filter.outputs.c }}
+      rust: ${{ steps.filter.outputs.rust }}
+      lean: ${{ steps.filter.outputs.lean }}
+      verif: ${{ steps.filter.outputs.verif }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: filter
+        run: |
+          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$BASE" ] || \
+             [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            printf 'c=true\nrust=true\nlean=true\nverif=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed() { git diff --name-only "$BASE" HEAD -- "$@" | grep -q .; }
+          changed include/ src/ tests/ Makefile CMakeLists.txt ttsort.pc.in scripts/audit_ct_binary.py scripts/check_hygiene.py .github/workflows/ci.yml \
+            && echo "c=true" >> "$GITHUB_OUTPUT" || echo "c=false" >> "$GITHUB_OUTPUT"
+          changed include/ src/ Cargo.toml rust/ .github/workflows/ci.yml \
+            && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
+          changed proofs/ scripts/check_lean_axioms.py .github/workflows/ci.yml \
+            && echo "lean=true" >> "$GITHUB_OUTPUT" || echo "lean=false" >> "$GITHUB_OUTPUT"
+          changed include/ src/ proofs/ scripts/verify_binary_angr.py Makefile .github/workflows/ci.yml \
+            && echo "verif=true" >> "$GITHUB_OUTPUT" || echo "verif=false" >> "$GITHUB_OUTPUT"
+
+  c-linux:
+    needs: changes
+    if: needs.changes.outputs.c == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Strict C99, tests, OOB, audit, no_alloc (${{ matrix.cc }})
+        run: |
+          STRICT="-O3 -std=c99 -fno-strict-aliasing -Wall -Wextra -Werror -Wpedantic -Wshadow -Iinclude -Isrc"
+          ${{ matrix.cc }} $STRICT -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_dispatch.c & p1=$!
+          ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -fsyntax-only src/ttsort_avx2.c & p2=$!
+          ${{ matrix.cc }} $STRICT -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_avx512.c & p3=$!
+          ${{ matrix.cc }} $STRICT -fsyntax-only src/ttsort_portable.c & p4=$!
+          wait "$p1" "$p2" "$p3" "$p4"
+
+          TARGETS="build/libttsort.a build/test_ttsort build/test_oob build/libttsort_noalloc.a build/test_ttsort_noalloc build/test_oob_noalloc"
+          [ "${{ matrix.cc }}" = "clang" ] && TARGETS="$TARGETS build/test_san"
+          make -j$(nproc) CC=${{ matrix.cc }} $TARGETS
+
+          if nm -u build/libttsort_noalloc.a | grep -Eq '\b_?(malloc|calloc|realloc|free)\b'; then
+            echo "FAIL: libttsort_noalloc.a links heap symbols" >&2
+            exit 1
+          fi
+          ./build/test_ttsort
+          ./build/test_ttsort_noalloc
+          ./build/test_oob & t1=$!
+          ./build/test_oob_noalloc & t2=$!
+          python3 scripts/audit_ct_binary.py build/ttsort_*.o build/noalloc_*.o & t3=$!
+          if [ "${{ matrix.cc }}" = "clang" ]; then
+            ./build/test_san & t4=$!
+            wait "$t1" "$t2" "$t3" "$t4"
+          else
+            wait "$t1" "$t2" "$t3"
+          fi
+
+  ct-valgrind:
+    needs: changes
+    if: needs.changes.outputs.c == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        tier: [core, opt]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Valgrind CT taint + audit (${{ matrix.cc }} / ${{ matrix.tier }})
+        run: |
+          PKGS="valgrind"
+          LTO="-flto=auto"
+          LD=""
+          if [ "${{ matrix.cc }}" = "clang" ]; then
+            LTO="-flto=thin"
+            [ "${{ matrix.tier }}" = "opt" ] && PKGS="valgrind lld" && LD="-fuse-ld=lld"
+          fi
+          (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PKGS) & apt_pid=$!
+
+          if [ "${{ matrix.tier }}" = "core" ]; then
+            make -j$(nproc) CC=${{ matrix.cc }} build/libttsort.a build/libttsort_noalloc.a
+            wait "$apt_pid"
+            make -j$(nproc) CC=${{ matrix.cc }} build/test_ct_valgrind build/test_ct_valgrind_noalloc
+            valgrind --error-exitcode=1 --track-origins=yes ./build/test_ct_valgrind & v1=$!
+            valgrind --error-exitcode=1 --track-origins=yes ./build/test_ct_valgrind_noalloc & v2=$!
+            wait "$v1" "$v2"
+          else
+            build_variant() {
+              local dir="$1" opt="$2" extra="${3:-}"
+              mkdir -p "$dir"
+              local f="$opt $extra -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -Iinclude -Isrc"
+              ${{ matrix.cc }} $f -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -c src/ttsort_dispatch.c -o "$dir/dispatch.o" & local p1=$!
+              ${{ matrix.cc }} $f -mavx2 -DTTSORT_ENABLE_AVX2 -c src/ttsort_avx2.c -o "$dir/avx2.o" & local p2=$!
+              ${{ matrix.cc }} $f -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -c src/ttsort_avx512.c -o "$dir/avx512.o" & local p3=$!
+              ${{ matrix.cc }} $f -c src/ttsort_portable.c -o "$dir/portable.o" & local p4=$!
+              wait "$p1" "$p2" "$p3" "$p4"
+            }
+            build_variant build-o2 -O2
+            build_variant build-os -Os
+            build_variant build-lto "-O3 $LTO" -fPIC
+
+            python3 scripts/audit_ct_binary.py build-o2/*.o build-os/*.o & a1=$!
+            wait "$apt_pid"
+            TF="-std=c99 -fno-strict-aliasing -Iinclude -Isrc -g tests/test_ct_valgrind.c"
+            ${{ matrix.cc }} -O3 $LTO $LD -shared build-lto/*.o -o build-lto/libttsort.so & l0=$!
+            ${{ matrix.cc }} -O2 $TF build-o2/*.o -o build-o2/test_ct & l1=$!
+            ${{ matrix.cc }} -Os $TF build-os/*.o -o build-os/test_ct & l2=$!
+            ${{ matrix.cc }} -O3 $LTO $LD $TF build-lto/*.o -o build-lto/test_ct & l3=$!
+            wait "$a1" "$l0" "$l1" "$l2" "$l3"
+
+            python3 scripts/audit_ct_binary.py build-lto/libttsort.so & a2=$!
+            valgrind --error-exitcode=1 --track-origins=yes ./build-o2/test_ct & v1=$!
+            valgrind --error-exitcode=1 --track-origins=yes ./build-os/test_ct & v2=$!
+            valgrind --error-exitcode=1 --track-origins=yes ./build-lto/test_ct & v3=$!
+            wait "$a2" "$v1" "$v2" "$v3"
+          fi
+
+  cmake-headers:
+    needs: changes
+    if: needs.changes.outputs.c == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: CMake static/shared, .dynsym, install, and C99/C++17 headers
+        run: |
+          (cmake -B build-cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build-cmake -j$(nproc)) & b1=$!
+          (cmake -B build-shared -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON && cmake --build build-shared -j$(nproc)) & b2=$!
+          (printf '#include "ttsort.h"\nint main(void){return 0;}\n' | gcc -x c -std=c99 -Wall -Wextra -Werror -Wpedantic -Iinclude -fsyntax-only -) & h1=$!
+          (printf '#include "ttsort.h"\nint main(){return 0;}\n' | g++ -x c++ -std=c++17 -Wall -Wextra -Werror -Wpedantic -Iinclude -fsyntax-only -) & h2=$!
+          wait "$b1" "$b2" "$h1" "$h2"
+
+          cmake --install build-cmake --prefix build-prefix
+          test -f build-prefix/include/ttsort.h
+          test -f build-prefix/lib/pkgconfig/ttsort.pc || test -f build-prefix/lib64/pkgconfig/ttsort.pc
+          python3 scripts/check_hygiene.py --check-so build-shared/libttsort.so
+          ctest --test-dir build-cmake --output-on-failure
+          ctest --test-dir build-shared --output-on-failure
+
+  rust-linux:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+          key: rust-linux-v4-${{ hashFiles('include/**', 'src/**', 'Cargo.toml', 'rust/**') }}
+          restore-keys: rust-linux-v4-
+      - name: fmt, clippy, rustdoc, tests (alloc + no_alloc), package
+        env:
+          CC: clang
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo doc --no-deps
+          cargo test
+          cargo test --no-default-features
+          cargo package --allow-dirty --no-verify
+
+  rust-msrv:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.rustup/toolchains/1.75.0-x86_64-unknown-linux-gnu
+            target
+          key: rust-msrv-1.75.0-${{ hashFiles('include/**', 'src/**', 'Cargo.toml', 'rust/**') }}
+          restore-keys: rust-msrv-1.75.0-
+      - name: MSRV 1.75.0 check (alloc + no_alloc)
+        run: |
+          rustup toolchain list | grep -q '^1\.75\.0' || rustup toolchain install 1.75.0 --profile minimal
+          rustup override set 1.75.0
+          cargo check --lib
+          cargo check --lib --no-default-features
+
+  macos-arm64:
+    needs: changes
+    if: needs.changes.outputs.c == 'true' || needs.changes.outputs.rust == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+          key: rust-macos-arm64-v4-${{ hashFiles('include/**', 'src/**', 'Cargo.toml', 'rust/**') }}
+          restore-keys: rust-macos-arm64-v4-
+      - name: C tests, OOB, ASan, no_alloc, and CT audit (-O3/-O2/-Os/-flto)
+        run: |
+          make -j$(sysctl -n hw.ncpu) all test-san test-noalloc
+          build_variant() {
+            local dir="$1" opt="$2" extra="${3:-}"
+            mkdir -p "$dir"
+            local f="$opt $extra -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -Iinclude -Isrc"
+            cc $f -DTTSORT_ENABLE_NEON -c src/ttsort_dispatch.c -o "$dir/dispatch.o" & local p1=$!
+            cc $f -DTTSORT_ENABLE_NEON -c src/ttsort_neon.c -o "$dir/neon.o" & local p2=$!
+            cc $f -c src/ttsort_portable.c -o "$dir/portable.o" & local p3=$!
+            wait "$p1" "$p2" "$p3"
+          }
+          build_variant build-o2 -O2 & b1=$!
+          build_variant build-os -Os & b2=$!
+          build_variant build-lto "-O3 -flto=thin" -fPIC & b3=$!
+          wait "$b1" "$b2" "$b3"
+          cc -O3 -flto=thin -dynamiclib build-lto/*.o -o build-lto/libttsort.dylib
+          python3 scripts/audit_ct_binary.py build-o2/*.o build-os/*.o build-lto/libttsort.dylib
+      - name: Rust tests (ARM64 NEON, alloc + no_alloc)
+        run: |
+          cargo test
+          cargo test --no-default-features
+
+  windows-c:
+    needs: changes
+    if: needs.changes.outputs.c == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: MSVC build, tests, and SIMD dispatch check
+        shell: pwsh
+        run: |
+          cmake -B build-win -DCMAKE_C_FLAGS="/MP"
+          cmake --build build-win --config Release -- /m
+          $out = (& .\build-win\Release\test_ttsort.exe) -join "`n"
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($out -notmatch 'active backend: (avx2|avx512)') {
+            Write-Error "Expected SIMD dispatch on Windows x64, got: $out"
+            exit 1
+          }
+
+  windows-rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            target
+            ~/.cargo/registry/cache
+          key: rust-windows-msvc-v4-${{ hashFiles('include/**', 'src/**', 'Cargo.toml', 'rust/**') }}
+          restore-keys: rust-windows-msvc-v4-
+      - name: Rust tests (Windows MSVC, alloc + no_alloc)
+        env:
+          CL: /MP
+        run: |
+          cargo test
+          cargo test --no-default-features
+
+  lean-proof:
+    needs: changes
+    if: needs.changes.outputs.lean == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: cache-elan
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: elan-${{ hashFiles('proofs/lean-toolchain') }}
+      - if: steps.cache-elan.outputs.cache-hit != 'true'
+        run: curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+      - uses: actions/cache@v6
+        with:
+          path: proofs/.lake/build
+          key: lake-${{ hashFiles('proofs/lean-toolchain', 'proofs/lakefile.toml', 'proofs/**/*.lean') }}
+          restore-keys: lake-${{ hashFiles('proofs/lean-toolchain') }}-
+      - uses: actions/cache@v6
+        with:
+          path: proofs/.lake/build/bin/emit_plans
+          key: emit-plans-v1-${{ hashFiles('proofs/lean-toolchain', 'proofs/lakefile.toml', 'proofs/**/*.lean') }}
+      - name: Build Lean 4 proofs and audit axioms
+        working-directory: proofs
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          lake build
+          lake build emit_plans
+          python3 ../scripts/check_lean_axioms.py
+
+  binary-verif:
+    needs: changes
+    if: needs.changes.outputs.verif == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [avx2, avx512, neon, portable]
+    steps:
+      - uses: actions/checkout@v7
+      - id: cache-emit
+        uses: actions/cache@v6
+        with:
+          path: proofs/.lake/build/bin/emit_plans
+          key: emit-plans-v1-${{ hashFiles('proofs/lean-toolchain', 'proofs/lakefile.toml', 'proofs/**/*.lean') }}
+      - id: cache-elan
+        if: steps.cache-emit.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: elan-${{ hashFiles('proofs/lean-toolchain') }}
+      - if: steps.cache-emit.outputs.cache-hit != 'true' && steps.cache-elan.outputs.cache-hit != 'true'
+        run: curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+      - if: steps.cache-emit.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: proofs/.lake/build
+          key: lake-verif-${{ hashFiles('proofs/lean-toolchain', 'proofs/lakefile.toml', 'proofs/**/*.lean') }}
+          restore-keys: lake-${{ hashFiles('proofs/lean-toolchain') }}-
+      - if: steps.cache-emit.outputs.cache-hit != 'true'
+        working-directory: proofs
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          lake build BinaryVerif emit_plans
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - id: cache-venv
+        uses: actions/cache@v6
+        with:
+          path: .venv-verif
+          key: verif-venv-v1-${{ runner.os }}-py312
+      - if: steps.cache-venv.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv .venv-verif
+          .venv-verif/bin/pip install --quiet --no-cache-dir 'angr>=10,<11' 'z3-solver>=4.12'
+      - name: Verify ${{ matrix.arch }} ELF against Lean 4
+        run: |
+          if [ "${{ matrix.arch }}" = "neon" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+            mkdir -p build
+            F="-O3 -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -Iinclude -Isrc -DTTSORT_ENABLE_NEON"
+            aarch64-linux-gnu-gcc $F -c src/ttsort_neon.c -o build/ttsort_neon_gcc.o & p1=$!
+            clang --target=aarch64-linux-gnu $F -isystem /usr/aarch64-linux-gnu/include -c src/ttsort_neon.c -o build/ttsort_neon.o & p2=$!
+            wait "$p1" "$p2"
+            OBJDUMP=aarch64-linux-gnu-objdump python3 scripts/audit_ct_binary.py build/ttsort_neon_gcc.o build/ttsort_neon.o
+          else
+            make -j$(nproc) build/ttsort_${{ matrix.arch }}.o
+          fi
+          .venv-verif/bin/python scripts/verify_binary_angr.py --arch ${{ matrix.arch }}

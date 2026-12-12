@@ -1,0 +1,13 @@
+build/
+proofs/.lake/
+target/
+Cargo.lock
+rust/target/
+rust/Cargo.lock
+bench/srr/target/
+bench/srr/Cargo.lock
+*.o
+*.a
+*.so
+*.dylib
+.DS_Store

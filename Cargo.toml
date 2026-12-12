@@ -1,0 +1,53 @@
+[package]
+name = "ttsort"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+description = "Fast, formally verified constant-time SIMD sort"
+homepage = "https://github.com/sortforge/ttsort"
+repository = "https://github.com/sortforge/ttsort"
+documentation = "https://docs.rs/ttsort"
+readme = "README.md"
+build = "rust/build.rs"
+include = [
+    "include/**",
+    "src/**",
+    "rust/src/**",
+    "rust/build.rs",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "/README.md",
+]
+keywords = ["sorting", "constant-time", "simd", "cryptography", "no-std"]
+categories = ["algorithms", "cryptography", "no-std", "no-std::no-alloc"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lib]
+path = "rust/src/lib.rs"
+
+[features]
+default = ["alloc"]
+alloc = []
+
+[build-dependencies]
+cc = "1"
+
+[lints.rust]
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+missing_copy_implementations = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+multiple_unsafe_ops_per_block = "deny"
+std_instead_of_core = "deny"
+alloc_instead_of_core = "deny"

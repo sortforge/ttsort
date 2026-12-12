@@ -1,0 +1,11 @@
+name = "ttsort_proofs"
+version = "0.1.0"
+defaultTargets = ["VpmSort", "TopK", "BinaryVerif", "ORCompact", "SelectBitSlice", "Int16Sort", "Int128Sort", "ApiSymmetry"]
+
+[[lean_lib]]
+name = "TtsortProofs"
+roots = ["PeriodicMerge", "VerticalTransposeSort", "VpmSort", "TopK", "BinaryVerif", "ORCompact", "SelectBitSlice", "Int16Sort", "Int128Sort", "ApiSymmetry"]
+
+[[lean_exe]]
+name = "emit_plans"
+root = "EmitBinaryPlans"

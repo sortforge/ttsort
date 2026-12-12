@@ -1,0 +1,147 @@
+CC      ?= cc
+AR      ?= ar
+VERSION := 0.1.0
+CFLAGS  ?= -O3 -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -Iinclude -Isrc
+HDRS    := include/ttsort.h src/ttsort_internal.h src/ttsort_vpm.inc src/ttsort_merge.inc \
+           src/ttsort_topk.inc src/ttsort_topk_vec.inc src/ttsort_compact.inc \
+           src/ttsort_select.inc src/ttsort_kv.inc src/ttsort_16.inc src/ttsort_128.inc
+UNAME_M := $(shell uname -m)
+IS_CLANG := $(findstring clang,$(shell $(CC) --version 2>&1))
+
+ifeq ($(IS_CLANG),)
+  STACK_WARN := -Wstack-usage=6144
+else
+  STACK_WARN := -Wframe-larger-than=6144
+endif
+
+ifeq ($(filter x86_64 amd64,$(UNAME_M)),$(UNAME_M))
+  DISP_FLAGS := -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512
+  MODS       := dispatch avx2 avx512 portable
+else ifeq ($(filter aarch64 arm64,$(UNAME_M)),$(UNAME_M))
+  DISP_FLAGS := -DTTSORT_ENABLE_NEON
+  MODS       := dispatch neon portable
+else
+  DISP_FLAGS :=
+  MODS       := dispatch portable
+endif
+
+FLAGS_dispatch := $(DISP_FLAGS)
+FLAGS_avx2     := -mavx2 -DTTSORT_ENABLE_AVX2
+FLAGS_avx512   := -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512
+FLAGS_neon     := -DTTSORT_ENABLE_NEON
+FLAGS_portable :=
+
+OBJS         := $(addprefix build/ttsort_,$(addsuffix .o,$(MODS)))
+SAN_CFLAGS   := -O1 -g -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -fsanitize=undefined,address -fno-omit-frame-pointer -Iinclude -Isrc
+SAN_OBJS     := $(addprefix build/san_,$(addsuffix .o,$(MODS)))
+NOALLOC_CFLAGS := $(CFLAGS) -DTTSORT_NO_MALLOC -DTTSORT_MAX_STACK_BYTES=4096 $(STACK_WARN)
+NOALLOC_OBJS := $(addprefix build/noalloc_,$(addsuffix .o,$(MODS)))
+
+.PHONY: all lib install test test-oob test-san test-noalloc test-ct verif bench bench-supercop bench-srr bench-all audit clean
+
+all: lib test audit
+
+lib: build/libttsort.a
+
+build:
+	@mkdir -p build
+
+define GEN_OBJ_RULE
+build/$(1)_$(2).o: src/ttsort_$(2).c $$(HDRS) | build
+	$$(CC) $$($(3)) $$(FLAGS_$(2)) -c $$< -o $$@
+endef
+
+$(foreach m,$(MODS),$(eval $(call GEN_OBJ_RULE,ttsort,$(m),CFLAGS)))
+$(foreach m,$(MODS),$(eval $(call GEN_OBJ_RULE,san,$(m),SAN_CFLAGS)))
+$(foreach m,$(MODS),$(eval $(call GEN_OBJ_RULE,noalloc,$(m),NOALLOC_CFLAGS)))
+
+build/libttsort.a: $(OBJS)
+	$(AR) rcs $@ $(OBJS)
+
+build/test_ttsort: tests/test_ttsort.c build/libttsort.a
+	$(CC) $(CFLAGS) $(DISP_FLAGS) tests/test_ttsort.c build/libttsort.a -lm -o $@
+
+build/test_oob: tests/test_oob.c build/libttsort.a
+	$(CC) $(CFLAGS) $(DISP_FLAGS) tests/test_oob.c build/libttsort.a -o $@
+
+build/bench_ttsort: bench/bench_ttsort.c build/libttsort.a
+	$(CC) $(CFLAGS) $(DISP_FLAGS) bench/bench_ttsort.c build/libttsort.a -o $@
+
+test: build/test_ttsort build/test_oob
+	./build/test_ttsort
+	./build/test_oob
+
+test-oob: build/test_oob
+	./build/test_oob
+
+build/test_san: tests/test_ttsort.c $(SAN_OBJS)
+	$(CC) $(SAN_CFLAGS) $(DISP_FLAGS) tests/test_ttsort.c $(SAN_OBJS) -lm -o $@
+
+test-san: build/test_san
+	./build/test_san
+
+build/libttsort_noalloc.a: $(NOALLOC_OBJS)
+	$(AR) rcs $@ $(NOALLOC_OBJS)
+
+build/test_ttsort_noalloc: tests/test_ttsort.c build/libttsort_noalloc.a
+	$(CC) $(CFLAGS) $(DISP_FLAGS) tests/test_ttsort.c build/libttsort_noalloc.a -lm -o $@
+
+build/test_oob_noalloc: tests/test_oob.c build/libttsort_noalloc.a
+	$(CC) $(CFLAGS) $(DISP_FLAGS) tests/test_oob.c build/libttsort_noalloc.a -o $@
+
+test-noalloc: build/libttsort_noalloc.a build/test_ttsort_noalloc build/test_oob_noalloc
+	@if nm -u build/libttsort_noalloc.a | grep -Eq '\b_?(malloc|calloc|realloc|free)\b'; then \
+		echo "FAIL: libttsort_noalloc.a links heap allocator symbols!" >&2; \
+		nm -u build/libttsort_noalloc.a | grep -E '\b_?(malloc|calloc|realloc|free)\b' >&2; \
+		exit 1; \
+	fi
+	@echo "PASS [build/libttsort_noalloc.a]: 0 heap allocator symbols | max stack frame <= 6 KiB"
+	python3 scripts/audit_ct_binary.py $(NOALLOC_OBJS)
+	./build/test_ttsort_noalloc
+	./build/test_oob_noalloc
+
+build/test_ct_valgrind: tests/test_ct_valgrind.c build/libttsort.a
+	$(CC) $(CFLAGS) -g tests/test_ct_valgrind.c build/libttsort.a -o $@
+
+build/test_ct_valgrind_noalloc: tests/test_ct_valgrind.c build/libttsort_noalloc.a
+	$(CC) $(CFLAGS) -g tests/test_ct_valgrind.c build/libttsort_noalloc.a -o $@
+
+test-ct: build/test_ct_valgrind build/test_ct_valgrind_noalloc
+	valgrind --error-exitcode=1 --track-origins=yes ./build/test_ct_valgrind
+	valgrind --error-exitcode=1 --track-origins=yes ./build/test_ct_valgrind_noalloc
+
+bench: build/bench_ttsort
+	./build/bench_ttsort
+
+bench-supercop:
+	./bench/bench.sh --supercop
+
+bench-srr:
+	./bench/bench.sh --srr
+
+bench-all:
+	./bench/bench.sh --all
+
+audit: $(OBJS)
+	python3 scripts/audit_ct_binary.py $(OBJS)
+
+verif: $(OBJS)
+	python3 scripts/verify_binary_angr.py --arch all
+
+PREFIX ?= /usr/local
+LIBDIR ?= $(PREFIX)/lib
+INCDIR ?= $(PREFIX)/include
+
+install: build/libttsort.a
+	install -d "$(DESTDIR)$(LIBDIR)/pkgconfig" "$(DESTDIR)$(INCDIR)"
+	install -m 644 build/libttsort.a "$(DESTDIR)$(LIBDIR)/libttsort.a"
+	install -m 644 include/ttsort.h "$(DESTDIR)$(INCDIR)/ttsort.h"
+	sed -e 's|@CMAKE_INSTALL_PREFIX@|$(PREFIX)|g' \
+	    -e 's|@TTSORT_PC_LIBDIR@|$(LIBDIR)|g' \
+	    -e 's|@TTSORT_PC_INCLUDEDIR@|$(INCDIR)|g' \
+	    -e 's|@PROJECT_VERSION@|$(VERSION)|g' \
+	    ttsort.pc.in > "$(DESTDIR)$(LIBDIR)/pkgconfig/ttsort.pc"
+	chmod 644 "$(DESTDIR)$(LIBDIR)/pkgconfig/ttsort.pc"
+
+clean:
+	rm -rf build

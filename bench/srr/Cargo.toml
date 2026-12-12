@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "ttsort-srr-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ttsort = { path = "../.." }
+radsort = "0.1"
+
+[build-dependencies]
+cc = "1"

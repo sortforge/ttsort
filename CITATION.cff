@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: "ttsort: Fast, formally verified constant-time SIMD sort"
+message: "If you use ttsort in academic work or benchmarks, please cite it as below."
+type: software
+version: 0.1.0
+date-released: 2026-12-12
+license:
+  - MIT
+  - Apache-2.0
+repository-code: "https://github.com/sortforge/ttsort"
+authors:
+  - family-names: Totomanov
+    given-names: Anton
+keywords:
+  - sorting
+  - constant-time
+  - simd
+  - cryptography
+  - formal-verification
+  - lean4
