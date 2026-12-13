@@ -175,19 +175,15 @@ GUARD_NEON='#if !defined(__aarch64__) && !defined(_M_ARM64)
 #error "ttsortneon requires AArch64 NEON"
 #endif'
 
-emit_impl_16 "ttsortavx2"     "avx2"     2 $'amd64 avx2\nx86 avx2'       "$GUARD_AVX2"      "#include <immintrin.h>"
+emit_impl_16 "ttsortavx2"     "avx2"     2 "amd64 avx2"                  "$GUARD_AVX2"      "#include <immintrin.h>"
 emit_impl_16 "ttsortavx512"   "avx512"   3 "amd64 avx512f avx512bw"      "$GUARD_AVX512_16" "#include <immintrin.h>"
 emit_impl_16 "ttsortneon"     "neon"     4 "aarch64"                     "$GUARD_NEON"      "#include <arm_neon.h>"
 emit_impl_16 "ttsortportable" "portable" 1 ""                            ""                 ""
 
 for spec in "int32:4:int32_t" "uint32:4:uint32_t" "int64:8:int64_t" "uint64:8:uint64_t"; do
     IFS=: read -r prim bytes ctype <<< "$spec"
-    if [ "$prim" = "int32" ] || [ "$prim" = "uint32" ]; then
-        avx512_arch="amd64 avx2 avx512f avx512vl avx512dq"
-    else
-        avx512_arch="amd64 avx512f avx512vl avx512dq"
-    fi
-    emit_impl "$prim" "$bytes" "$ctype" "ttsortavx2" "avx2" $'amd64 avx2\nx86 avx2' "$GUARD_AVX2" "ttsort_avx2_${prim}"
+    avx512_arch="amd64 avx2 avx512f avx512vl avx512dq"
+    emit_impl "$prim" "$bytes" "$ctype" "ttsortavx2" "avx2" "amd64 avx2" "$GUARD_AVX2" "ttsort_avx2_${prim}"
     emit_impl "$prim" "$bytes" "$ctype" "ttsortavx512" "avx512" "$avx512_arch" "$GUARD_AVX512" "ttsort_avx512_${prim}"
     emit_impl "$prim" "$bytes" "$ctype" "ttsortneon" "neon" "aarch64" "$GUARD_NEON" "ttsort_neon_${prim}"
     emit_impl "$prim" "$bytes" "$ctype" "ttsortportable" "portable" "" "" "ttsort_portable_${prim}"
