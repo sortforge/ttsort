@@ -1,10 +1,12 @@
 # ttsort
 
+[![crates.io](https://img.shields.io/crates/v/ttsort?style=flat&color=1f6feb)](https://crates.io/crates/ttsort)
+[![docs.rs](https://img.shields.io/docsrs/ttsort?style=flat)](https://docs.rs/ttsort)
 [![C99 + Rust no_std](https://img.shields.io/badge/C99%20%2B%20Rust-no__std-1f6feb?style=flat)](rust/)
 [![Lean 4](https://img.shields.io/badge/lean-4-4c566a?style=flat)](proofs/)
 [![CI](https://github.com/sortforge/ttsort/actions/workflows/ci.yml/badge.svg)](https://github.com/sortforge/ttsort/actions/workflows/ci.yml)
 
-[Benchmarks](bench/) | [C API](include/ttsort.h) | [Rust](rust/) | [Proofs](proofs/) | [Security](SECURITY.md) | [SortForge](https://github.com/sortforge/sortforge)
+[Website](https://sortforge.github.io/ttsort/) | [Benchmarks](bench/) | [C API](include/ttsort.h) | [Rust](rust/) | [Proofs](proofs/) | [Security](SECURITY.md) | [SortForge](https://sortforge.github.io/)
 
 ttsort is a zero-dependency C99 and no_std Rust library for sorting, selecting, and compacting numeric arrays in constant time. It dispatches at runtime across AVX-512, AVX2, ARM64 NEON, and portable C99.
 

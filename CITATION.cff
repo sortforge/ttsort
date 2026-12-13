@@ -7,10 +7,12 @@ date-released: 2026-12-12
 license:
   - MIT
   - Apache-2.0
+url: "https://sortforge.github.io/ttsort/"
 repository-code: "https://github.com/sortforge/ttsort"
 authors:
   - family-names: Totomanov
     given-names: Anton
+    orcid: "https://orcid.org/0009-0006-9055-602X"
 keywords:
   - sorting
   - constant-time

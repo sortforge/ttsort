@@ -31,6 +31,10 @@
 //! assert_eq!(ttsort::median(&xs), Some(13));
 //! ```
 #![no_std]
+#![doc(
+    html_logo_url = "https://sortforge.github.io/favicon.svg",
+    html_favicon_url = "https://sortforge.github.io/favicon.svg"
+)]
 
 mod ffi;
 mod traits;
