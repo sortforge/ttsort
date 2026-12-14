@@ -99,10 +99,6 @@ SEL_AINLINE uint32_t SEL_FN(xform_u32_scalar)(uint32_t v, uint32_t xmask, uint32
 }
 
 #if SEL_BACKEND == 3
-SEL_AINLINE __m512i SEL_FN(load_u32_v512_m)(const uint32_t *p, __m512i vx, __m512i vf) {
-    __m512i v = _mm512_loadu_si512((const void *)p);
-    return _mm512_xor_si512(v, _mm512_or_si512(_mm512_and_si512(_mm512_srai_epi32(v, 31), vf), vx));
-}
 SEL_AINLINE __m512i SEL_FN(load_u32_v512_int)(const uint32_t *p, __m512i vx) {
     return _mm512_xor_si512(_mm512_loadu_si512((const void *)p), vx);
 }
@@ -156,6 +152,24 @@ SEL_AINLINE uint32x4_t SEL_FN(load_u32_neon_m)(const uint32_t *p, uint32x4_t vx,
         a1 = ADD_OP(a1, CMP_OP(v0, vt1), a1, v1);                                 \
         a2 = ADD_OP(a2, CMP_OP(v0, vt2), a2, v1);                                 \
         a3 = ADD_OP(a3, CMP_OP(v0, vt3), a3, v1);                                 \
+    }                                                                             \
+} while (0)
+#define SEL_V512_4B_LOOP(GCNT, STEP, FULLM, TOP_SH, CMP_EQ, TEST_M, LOAD_FN) do { \
+    for (; i + 64 <= n; i += 64) {                                                \
+        uint64_t eq = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;                          \
+        for (int g = 0; g < (GCNT); g++) {                                        \
+            __m512i v = LOAD_FN(x + i + g * (STEP), vx);                          \
+            uint64_t me = (shift == (TOP_SH))                                     \
+                ? (FULLM)                                                         \
+                : (uint64_t)CMP_EQ(_mm512_and_si512(v, v_pmask), v_prefix);       \
+            int sh = g * (STEP);                                                  \
+            eq |= me << sh;                                                       \
+            b0 |= (uint64_t)TEST_M(v, v_b0) << sh;                                \
+            b1 |= (uint64_t)TEST_M(v, v_b1) << sh;                                \
+            b2 |= (uint64_t)TEST_M(v, v_b2) << sh;                                \
+            b3 |= (uint64_t)TEST_M(v, v_b3) << sh;                                \
+        }                                                                         \
+        SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);                           \
     }                                                                             \
 } while (0)
 #elif SEL_BACKEND == 2
@@ -285,28 +299,18 @@ TTSORT_NOINLINE static uint32_t SEL_FN(select32_4b)(const uint32_t *x, long long
 
 #if SEL_BACKEND == 3
         __m512i vx = _mm512_set1_epi32((int32_t)xmask);
-        __m512i vf = _mm512_set1_epi32((int32_t)fmask);
         __m512i v_pmask  = _mm512_set1_epi32((int32_t)pmask);
         __m512i v_prefix = _mm512_set1_epi32((int32_t)prefix);
         __m512i v_b0 = _mm512_set1_epi32((int32_t)(1u << shift));
         __m512i v_b1 = _mm512_set1_epi32((int32_t)(2u << shift));
         __m512i v_b2 = _mm512_set1_epi32((int32_t)(4u << shift));
         __m512i v_b3 = _mm512_set1_epi32((int32_t)(8u << shift));
-        for (; i + 64 <= n; i += 64) {
-            uint64_t eq = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-            for (int g = 0; g < 4; g++) {
-                __m512i v = SEL_FN(load_u32_v512_m)(x + i + g * 16, vx, vf);
-                uint64_t me = (shift == 28)
-                    ? 0xFFFFULL
-                    : (uint64_t)_mm512_cmpeq_epi32_mask(_mm512_and_si512(v, v_pmask), v_prefix);
-                int sh = g * 16;
-                eq |= me << sh;
-                b0 |= (uint64_t)_mm512_test_epi32_mask(v, v_b0) << sh;
-                b1 |= (uint64_t)_mm512_test_epi32_mask(v, v_b1) << sh;
-                b2 |= (uint64_t)_mm512_test_epi32_mask(v, v_b2) << sh;
-                b3 |= (uint64_t)_mm512_test_epi32_mask(v, v_b3) << sh;
-            }
-            SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);
+        if (mode == 2) {
+            SEL_V512_4B_LOOP(4, 16, 0xFFFFULL, 28, _mm512_cmpeq_epi32_mask,
+                             _mm512_test_epi32_mask, SEL_FN(load_u32_v512_flt));
+        } else {
+            SEL_V512_4B_LOOP(4, 16, 0xFFFFULL, 28, _mm512_cmpeq_epi32_mask,
+                             _mm512_test_epi32_mask, SEL_FN(load_u32_v512_int));
         }
 #elif SEL_BACKEND == 2
         __m256i vx = _mm256_set1_epi32((int32_t)xmask);
@@ -419,10 +423,6 @@ SEL_AINLINE uint64_t SEL_FN(xform_u64_scalar)(uint64_t v, uint64_t xmask, uint64
 }
 
 #if SEL_BACKEND == 3
-SEL_AINLINE __m512i SEL_FN(load_u64_v512_m)(const uint64_t *p, __m512i vx, __m512i vf) {
-    __m512i v = _mm512_loadu_si512((const void *)p);
-    return _mm512_xor_si512(v, _mm512_or_si512(_mm512_and_si512(_mm512_srai_epi64(v, 63), vf), vx));
-}
 SEL_AINLINE __m512i SEL_FN(load_u64_v512_int)(const uint64_t *p, __m512i vx) {
     return _mm512_xor_si512(_mm512_loadu_si512((const void *)p), vx);
 }
@@ -552,28 +552,18 @@ TTSORT_NOINLINE static uint64_t SEL_FN(select64_4b)(const uint64_t *x, long long
 
 #if SEL_BACKEND == 3
         __m512i vx = _mm512_set1_epi64((int64_t)xmask);
-        __m512i vf = _mm512_set1_epi64((int64_t)fmask);
         __m512i v_pmask  = _mm512_set1_epi64((int64_t)pmask);
         __m512i v_prefix = _mm512_set1_epi64((int64_t)prefix);
         __m512i v_b0 = _mm512_set1_epi64((int64_t)(1ULL << shift));
         __m512i v_b1 = _mm512_set1_epi64((int64_t)(2ULL << shift));
         __m512i v_b2 = _mm512_set1_epi64((int64_t)(4ULL << shift));
         __m512i v_b3 = _mm512_set1_epi64((int64_t)(8ULL << shift));
-        for (; i + 64 <= n; i += 64) {
-            uint64_t eq = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-            for (int g = 0; g < 8; g++) {
-                __m512i v = SEL_FN(load_u64_v512_m)(x + i + g * 8, vx, vf);
-                uint64_t me = (shift == 60)
-                    ? 0xFFULL
-                    : (uint64_t)_mm512_cmpeq_epi64_mask(_mm512_and_si512(v, v_pmask), v_prefix);
-                int sh = g * 8;
-                eq |= me << sh;
-                b0 |= (uint64_t)_mm512_test_epi64_mask(v, v_b0) << sh;
-                b1 |= (uint64_t)_mm512_test_epi64_mask(v, v_b1) << sh;
-                b2 |= (uint64_t)_mm512_test_epi64_mask(v, v_b2) << sh;
-                b3 |= (uint64_t)_mm512_test_epi64_mask(v, v_b3) << sh;
-            }
-            SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);
+        if (mode == 2) {
+            SEL_V512_4B_LOOP(8, 8, 0xFFULL, 60, _mm512_cmpeq_epi64_mask,
+                             _mm512_test_epi64_mask, SEL_FN(load_u64_v512_flt));
+        } else {
+            SEL_V512_4B_LOOP(8, 8, 0xFFULL, 60, _mm512_cmpeq_epi64_mask,
+                             _mm512_test_epi64_mask, SEL_FN(load_u64_v512_int));
         }
 #elif SEL_BACKEND == 2
         __m256i vx = _mm256_set1_epi64x((int64_t)xmask);
@@ -766,6 +756,9 @@ uint16_t SEL_FN(uint16_select)(const uint16_t *x, long long n, long long k) {
 
 #ifdef SEL_V512_LOOP
 #undef SEL_V512_LOOP
+#endif
+#ifdef SEL_V512_4B_LOOP
+#undef SEL_V512_4B_LOOP
 #endif
 #ifdef SEL_V256_LOOP
 #undef SEL_V256_LOOP
