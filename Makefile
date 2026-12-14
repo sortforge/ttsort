@@ -37,7 +37,7 @@ SAN_OBJS     := $(addprefix build/san_,$(addsuffix .o,$(MODS)))
 NOALLOC_CFLAGS := $(CFLAGS) -DTTSORT_NO_MALLOC -DTTSORT_MAX_STACK_BYTES=4096 $(STACK_WARN)
 NOALLOC_OBJS := $(addprefix build/noalloc_,$(addsuffix .o,$(MODS)))
 
-.PHONY: all lib install test test-oob test-san test-noalloc test-ct verif bench bench-supercop bench-srr bench-all audit clean
+.PHONY: all lib install test test-oob test-oom test-cov test-san test-noalloc test-ct verif bench bench-supercop bench-srr bench-all audit clean
 
 all: lib test audit
 
@@ -73,6 +73,15 @@ test: build/test_ttsort build/test_oob
 
 test-oob: build/test_oob
 	./build/test_oob
+
+build/test_oom: tests/test_oom.c build/libttsort.a
+	$(CC) $(CFLAGS) $(DISP_FLAGS) tests/test_oom.c build/libttsort.a -Wl,--wrap=malloc -o $@
+
+test-oom: build/test_oom
+	./build/test_oom
+
+test-cov:
+	python3 scripts/check_coverage.py
 
 build/test_san: tests/test_ttsort.c $(SAN_OBJS)
 	$(CC) $(SAN_CFLAGS) $(DISP_FLAGS) tests/test_ttsort.c $(SAN_OBJS) -lm -o $@

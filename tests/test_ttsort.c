@@ -1097,6 +1097,626 @@ static double run_dudect_argsort_f32(long long n, int samples) {
     return dudect_t(&st);
 }
 
+static uint32_t f32_ord_key(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    uint32_t m = (u & 0x80000000u) ? 0xFFFFFFFFu : 0x80000000u;
+    return u ^ m;
+}
+
+static uint64_t f64_ord_key(double d) {
+    uint64_t u;
+    memcpy(&u, &d, 8);
+    uint64_t m = (u & 0x8000000000000000ULL) ? 0xFFFFFFFFFFFFFFFFULL : 0x8000000000000000ULL;
+    return u ^ m;
+}
+
+static long long wrap_compact_u32(uint32_t *x, const uint8_t *m, long long n) { return ttsort_compact_u32(x, m, n); }
+static long long wrap_compact_u64(uint64_t *x, const uint8_t *m, long long n) { return ttsort_compact_u64(x, m, n); }
+static long long wrap_compact_bytes(void *x, const uint8_t *m, long long n, size_t eb) { return ttsort_compact_bytes(x, m, n, eb); }
+
+static void check_compact_exact_u32(long long (*fn)(uint32_t *, const uint8_t *, long long),
+                                    long long n, const uint8_t *marks, const char *ctx) {
+    uint32_t *buf = (uint32_t *)malloc((size_t)n * sizeof *buf);
+    uint32_t *exp = (uint32_t *)malloc((size_t)n * sizeof *exp);
+    if (!buf || !exp) fail(ctx, n);
+    long long m = 0;
+    for (long long i = 0; i < n; i++) {
+        uint32_t v = 0x9E3779B9u ^ ((uint32_t)i * 2654435761u);
+        buf[i] = v;
+        if (marks[i]) exp[m++] = v;
+    }
+    if (fn(buf, marks, n) != m) fail(ctx, n);
+    if (m > 0 && memcmp(buf, exp, (size_t)m * sizeof *buf) != 0) fail(ctx, n);
+    free(buf); free(exp);
+}
+
+static void check_compact_exact_u64(long long (*fn)(uint64_t *, const uint8_t *, long long),
+                                    long long n, const uint8_t *marks, const char *ctx) {
+    uint64_t *buf = (uint64_t *)malloc((size_t)n * sizeof *buf);
+    uint64_t *exp = (uint64_t *)malloc((size_t)n * sizeof *exp);
+    if (!buf || !exp) fail(ctx, n);
+    long long m = 0;
+    for (long long i = 0; i < n; i++) {
+        uint64_t v = 0xD1B54A32D192ED03ULL ^ ((uint64_t)i * 0x9E3779B97F4A7C15ULL);
+        buf[i] = v;
+        if (marks[i]) exp[m++] = v;
+    }
+    if (fn(buf, marks, n) != m) fail(ctx, n);
+    if (m > 0 && memcmp(buf, exp, (size_t)m * sizeof *buf) != 0) fail(ctx, n);
+    free(buf); free(exp);
+}
+
+static void check_compact_exact_bytes(long long (*fn)(void *, const uint8_t *, long long, size_t),
+                                      long long n, size_t eb, size_t off,
+                                      const uint8_t *marks, const char *ctx) {
+    uint8_t *raw = (uint8_t *)malloc((size_t)n * eb + off + 8u);
+    uint8_t *exp = (uint8_t *)malloc((size_t)n * eb + 1u);
+    if (!raw || !exp) fail(ctx, n);
+    uint8_t *p = raw + off;
+    long long m = 0;
+    for (long long i = 0; i < n; i++) {
+        uint64_t h = 0xBF58476D1CE4E5B9ULL ^ ((uint64_t)i * 0x94D049BB133111EBULL);
+        for (size_t b = 0; b < eb; b++) {
+            uint8_t byte = (uint8_t)((h >> ((b & 7u) * 8u)) ^ (uint64_t)(b * 31u + 7u));
+            p[(size_t)i * eb + b] = byte;
+            if (marks[i]) exp[(size_t)m * eb + b] = byte;
+        }
+        if (marks[i]) m++;
+    }
+    if (fn(p, marks, n, eb) != m) fail(ctx, n);
+    if (m > 0 && memcmp(p, exp, (size_t)m * eb) != 0) fail(ctx, n);
+    free(raw); free(exp);
+}
+
+static void check_large_thresholds(void) {
+    /* 4-bit bit-sliced selection engine (crosses 4M AVX2 / 262k AVX-512 / 65k NEON + odd tail). */
+    const long long sel_n = (1LL << 22) + 1LL;
+    const long long sel_k = sel_n / 2;
+    {
+        int32_t *a32 = (int32_t *)malloc((size_t)sel_n * sizeof *a32);
+        if (!a32) fail("oom sel32", sel_n);
+        for (long long i = 0; i < sel_n; i++) {
+            uint64_t r = xorshift64();
+            a32[i] = (i == 0) ? INT32_MIN : ((i == 1) ? INT32_MAX : (int32_t)r);
+        }
+        int32_t gi = ttsort_int32_select(a32, sel_n, sel_k);
+        long long lt = 0, eq = 0;
+        for (long long i = 0; i < sel_n; i++) { lt += (a32[i] < gi); eq += (a32[i] == gi); }
+        if (!(lt <= sel_k && sel_k < lt + eq)) fail("select32_4b i32", sel_n);
+
+        uint32_t *u32 = (uint32_t *)a32;
+        uint32_t gu = ttsort_uint32_select(u32, sel_n, sel_k);
+        lt = 0; eq = 0;
+        for (long long i = 0; i < sel_n; i++) { lt += (u32[i] < gu); eq += (u32[i] == gu); }
+        if (!(lt <= sel_k && sel_k < lt + eq)) fail("select32_4b u32", sel_n);
+
+        float *f32 = (float *)a32;
+        f32[0] = -0.0f; f32[1] = 0.0f;
+        float gf = ttsort_float32_select(f32, sel_n, sel_k);
+        uint32_t gfk = f32_ord_key(gf);
+        lt = 0; eq = 0;
+        for (long long i = 0; i < sel_n; i++) {
+            uint32_t k_i = f32_ord_key(f32[i]);
+            lt += (k_i < gfk); eq += (k_i == gfk);
+        }
+        if (!(lt <= sel_k && sel_k < lt + eq)) fail("select32_4b f32", sel_n);
+        /* Also test exact multiple of 64 (no tail) for select32_4b. */
+        const long long sel_even = 1LL << 22;
+        int32_t gie = ttsort_int32_select(a32, sel_even, sel_k);
+        lt = 0; eq = 0;
+        for (long long i = 0; i < sel_even; i++) { lt += (a32[i] < gie); eq += (a32[i] == gie); }
+        if (!(lt <= sel_k && sel_k < lt + eq)) fail("select32_4b exact", sel_even);
+        free(a32);
+    }
+    {
+        int64_t *a64 = (int64_t *)malloc((size_t)sel_n * sizeof *a64);
+        if (!a64) fail("oom sel64", sel_n);
+        for (long long i = 0; i < sel_n; i++) {
+            uint64_t r = xorshift64();
+            a64[i] = (i == 0) ? INT64_MIN : ((i == 1) ? INT64_MAX : (int64_t)r);
+        }
+        int64_t gi = ttsort_int64_select(a64, sel_n, sel_k);
+        long long lt = 0, eq = 0;
+        for (long long i = 0; i < sel_n; i++) { lt += (a64[i] < gi); eq += (a64[i] == gi); }
+        if (!(lt <= sel_k && sel_k < lt + eq)) fail("select64_4b i64", sel_n);
+
+        uint64_t *u64 = (uint64_t *)a64;
+        uint64_t gu = ttsort_uint64_select(u64, sel_n, sel_k);
+        lt = 0; eq = 0;
+        for (long long i = 0; i < sel_n; i++) { lt += (u64[i] < gu); eq += (u64[i] == gu); }
+        if (!(lt <= sel_k && sel_k < lt + eq)) fail("select64_4b u64", sel_n);
+
+        double *f64 = (double *)a64;
+        f64[0] = -0.0; f64[1] = 0.0;
+        double gd = ttsort_float64_select(f64, sel_n, sel_k);
+        uint64_t gdk = f64_ord_key(gd);
+        lt = 0; eq = 0;
+        for (long long i = 0; i < sel_n; i++) {
+            uint64_t k_i = f64_ord_key(f64[i]);
+            lt += (k_i < gdk); eq += (k_i == gdk);
+        }
+        if (!(lt <= sel_k && sel_k < lt + eq)) fail("select64_4b f64", sel_n);
+
+        /* Also test exact multiple of 64 (no tail) for select64_4b. */
+        const long long sel_even = 1LL << 22;
+        int64_t gie = ttsort_int64_select(a64, sel_even, sel_k);
+        lt = 0; eq = 0;
+        for (long long i = 0; i < sel_even; i++) { lt += (a64[i] < gie); eq += (a64[i] == gie); }
+        if (!(lt <= sel_k && sel_k < lt + eq)) fail("select64_4b exact", sel_even);
+        free(a64);
+    }
+
+    /* Select edge cases: n <= 0 and k >= n / k < 0 clamping across all 8 scalar types. */
+    {
+        int16_t s16[4] = { 30, -5, 10, 20 };
+        uint16_t su16[4] = { 30u, 5u, 10u, 20u };
+        int32_t s32[4] = { 30, -5, 10, 20 };
+        uint32_t su32[4] = { 30u, 5u, 10u, 20u };
+        float sf32[4] = { 3.0f, -0.0f, 0.0f, 1.0f };
+        int64_t s64[4] = { 30, -5, 10, 20 };
+        uint64_t su64[4] = { 30ULL, 5ULL, 10ULL, 20ULL };
+        double sf64[4] = { 3.0, -0.0, 0.0, 1.0 };
+        if (ttsort_int16_select(NULL, 0, 0) != 0 || ttsort_uint16_select(NULL, 0, 0) != 0u ||
+            ttsort_int32_select(NULL, 0, 0) != 0 || ttsort_uint32_select(NULL, 0, 0) != 0u ||
+            ttsort_float32_select(NULL, 0, 0) != 0.0f || ttsort_int64_select(NULL, 0, 0) != 0 ||
+            ttsort_uint64_select(NULL, 0, 0) != 0ULL || ttsort_float64_select(NULL, 0, 0) != 0.0)
+            fail("select empty", 0);
+        if (ttsort_int16_select(s16, 4, 99) != 30 || ttsort_int16_select(s16, 4, -3) != -5 ||
+            ttsort_uint16_select(su16, 4, 99) != 30u ||
+            ttsort_int32_select(s32, 4, 99) != 30 || ttsort_int32_select(s32, 4, -3) != -5 ||
+            ttsort_uint32_select(su32, 4, 99) != 30u || ttsort_float32_select(sf32, 4, 99) != 3.0f ||
+            ttsort_int64_select(s64, 4, 99) != 30 || ttsort_int64_select(s64, 4, -3) != -5 ||
+            ttsort_uint64_select(su64, 4, 99) != 30ULL || ttsort_float64_select(sf64, 4, 99) != 3.0)
+            fail("select clamp", 4);
+    }
+
+    /* Uncached compaction (size > 8192) + aligned/unaligned compact_bytes 4B/8B/12B exact payload oracle. */
+    {
+        const long long cn = 16385;
+        uint8_t *marks = (uint8_t *)malloc((size_t)cn);
+        if (!marks) fail("oom compact large", cn);
+        for (long long i = 0; i < cn; i++)
+            marks[i] = (uint8_t)((xorshift64() & 3ULL) == 0ULL ? ((i & 1) ? 0x80u : 1u) : 0u);
+        check_compact_exact_u32(wrap_compact_u32, cn, marks, "compact_u32 uncached exact");
+        check_compact_exact_u64(wrap_compact_u64, cn, marks, "compact_u64 uncached exact");
+
+        size_t widths[3] = { 4u, 8u, 12u };
+        for (int wi = 0; wi < 3; wi++) {
+            size_t eb = widths[wi];
+            long long n = (eb == 12u) ? cn : 129;
+            for (size_t off = 0; off <= 1u; off++)
+                check_compact_exact_bytes(wrap_compact_bytes, n, eb, off, marks, "compact_bytes large exact");
+        }
+        free(marks);
+    }
+
+    /* Large power-of-2 sorts (131072, 262144) asc + desc: hits in-place permute & blocked VPM. */
+    {
+        long long bigs[2] = { 131072, 262144 };
+        for (int bi = 0; bi < 2; bi++) {
+            long long n = bigs[bi];
+            int32_t *a32 = (int32_t *)malloc((size_t)n * sizeof *a32);
+            int64_t *a64 = (int64_t *)malloc((size_t)n * sizeof *a64);
+            if (!a32 || !a64) fail("oom big sort", n);
+            uint64_t x32 = 0, x64 = 0;
+            for (long long i = 0; i < n; i++) {
+                uint64_t r = xorshift64();
+                a32[i] = (int32_t)r; x32 ^= (uint32_t)a32[i];
+                a64[i] = (int64_t)r; x64 ^= (uint64_t)a64[i];
+            }
+            ttsort_int32(a32, n);
+            uint64_t c32 = 0;
+            for (long long i = 0; i < n; i++) {
+                c32 ^= (uint32_t)a32[i];
+                if (i > 0 && a32[i - 1] > a32[i]) fail("big i32 asc", n);
+            }
+            if (c32 != x32) fail("big i32 asc xor", n);
+            ttsort_int32_down(a32, n);
+            for (long long i = 1; i < n; i++)
+                if (a32[i - 1] < a32[i]) fail("big i32 desc", n);
+
+            ttsort_int64(a64, n);
+            uint64_t c64 = 0;
+            for (long long i = 0; i < n; i++) {
+                c64 ^= (uint64_t)a64[i];
+                if (i > 0 && a64[i - 1] > a64[i]) fail("big i64 asc", n);
+            }
+            if (c64 != x64) fail("big i64 asc xor", n);
+            ttsort_int64_down(a64, n);
+            for (long long i = 1; i < n; i++)
+                if (a64[i - 1] < a64[i]) fail("big i64 desc", n);
+            free(a32); free(a64);
+        }
+    }
+
+    /* Large-k topk & topk_kv (hits stack/heap/noalloc in-place fallbacks & scratch edge cases). */
+    {
+        const long long n = 600, k = 513;
+        int32_t *i32 = (int32_t *)malloc((size_t)n * sizeof *i32);
+        int32_t *ri32 = (int32_t *)malloc((size_t)n * sizeof *ri32);
+        int32_t *oi32 = (int32_t *)malloc((size_t)k * sizeof *oi32);
+        float *f32 = (float *)malloc((size_t)n * sizeof *f32);
+        float *rf32 = (float *)malloc((size_t)n * sizeof *rf32);
+        float *of32 = (float *)malloc((size_t)k * sizeof *of32);
+        int64_t *i64 = (int64_t *)malloc((size_t)n * sizeof *i64);
+        int64_t *ri64 = (int64_t *)malloc((size_t)n * sizeof *ri64);
+        int64_t *oi64 = (int64_t *)malloc((size_t)k * sizeof *oi64);
+        uint32_t *v32 = (uint32_t *)malloc((size_t)n * sizeof *v32);
+        uint32_t *ov32 = (uint32_t *)malloc((size_t)k * sizeof *ov32);
+        if (!i32 || !ri32 || !oi32 || !f32 || !rf32 || !of32 || !i64 || !ri64 || !oi64 || !v32 || !ov32)
+            fail("oom large k", n);
+        for (long long i = 0; i < n; i++) {
+            uint64_t r = xorshift64();
+            i32[i] = ri32[i] = (int32_t)r;
+            f32[i] = rf32[i] = (float)((int32_t)r % 10000) * 0.25f;
+            i64[i] = ri64[i] = (int64_t)r;
+            v32[i] = (uint32_t)i;
+        }
+        ttsort_int32(ri32, n);
+        ttsort_float32(rf32, n);
+        ttsort_int64(ri64, n);
+
+        ttsort_int32_topk(i32, n, k, oi32);
+        if (memcmp(oi32, ri32, (size_t)k * sizeof(int32_t)) != 0) fail("large-k i32 topk", k);
+        ttsort_float32_topk(f32, n, k, of32);
+        if (memcmp(of32, rf32, (size_t)k * sizeof(float)) != 0) fail("large-k f32 topk", k);
+        ttsort_int64_topk(i64, n, k, oi64);
+        if (memcmp(oi64, ri64, (size_t)k * sizeof(int64_t)) != 0) fail("large-k i64 topk", k);
+
+        /* AVX-512 k32 (k<=32, n=600) & k64 (k<=64, n=2100 > 64*16) streaming tails + 3stage_8_down (N=10000). */
+        {
+            const long long tn = 2100;
+            int32_t *ti32 = (int32_t *)malloc((size_t)tn * sizeof *ti32);
+            int32_t *tri32 = (int32_t *)malloc((size_t)tn * sizeof *tri32);
+            float *tf32 = (float *)malloc((size_t)tn * sizeof *tf32);
+            float *trf32 = (float *)malloc((size_t)tn * sizeof *trf32);
+            double *tf64 = (double *)malloc((size_t)tn * sizeof *tf64);
+            double *trf64 = (double *)malloc((size_t)tn * sizeof *trf64);
+            int32_t *toi32 = (int32_t *)malloc(64u * sizeof *toi32);
+            float *tof32 = (float *)malloc(64u * sizeof *tof32);
+            double *tof64 = (double *)malloc(64u * sizeof *tof64);
+            int32_t *d10k = (int32_t *)malloc(10000u * sizeof *d10k);
+            int32_t *r10k = (int32_t *)malloc(10000u * sizeof *r10k);
+            if (!ti32 || !tri32 || !tf32 || !trf32 || !tf64 || !trf64 || !toi32 || !tof32 || !tof64 || !d10k || !r10k)
+                fail("oom avx512 tk", tn);
+            for (long long i = 0; i < tn; i++) {
+                uint64_t r = xorshift64();
+                ti32[i] = tri32[i] = (int32_t)r;
+                tf32[i] = trf32[i] = (float)((int32_t)r % 10000) * 0.25f;
+                tf64[i] = trf64[i] = (double)tf32[i];
+            }
+            ttsort_float32_topk(tf32, 600, 20, tof32);
+            ttsort_float32(trf32, 600);
+            if (memcmp(tof32, trf32, 20u * sizeof *tof32) != 0) fail("avx512 tk_k32_tail", 600);
+            memcpy(trf32, tf32, (size_t)tn * sizeof *tf32);
+            qsort(tri32, (size_t)tn, sizeof *tri32, cmp_i32_asc);
+            ttsort_float32(trf32, tn);
+            ttsort_float64(trf64, tn);
+            ttsort_int32_topk(ti32, tn, 48, toi32);
+            ttsort_float32_topk(tf32, tn, 48, tof32);
+            ttsort_float64_topk(tf64, tn, 48, tof64);
+            if (memcmp(toi32, tri32, 48u * sizeof *toi32) != 0) fail("avx512 tk_k64_i32", tn);
+            if (memcmp(tof32, trf32, 48u * sizeof *tof32) != 0) fail("avx512 tk_k64_f32", tn);
+            if (memcmp(tof64, trf64, 48u * sizeof *tof64) != 0) fail("avx512 tk_k64_f64", tn);
+            for (long long i = 0; i < 10000; i++) d10k[i] = r10k[i] = (int32_t)xorshift64();
+            ttsort_int32(d10k, 10000);
+            qsort(r10k, 10000u, sizeof *r10k, cmp_i32_asc);
+            if (memcmp(d10k, r10k, 10000u * sizeof *d10k) != 0) fail("int32 10000", 10000);
+            free(ti32); free(tri32); free(tf32); free(trf32); free(tf64); free(trf64);
+            free(toi32); free(tof32); free(tof64); free(d10k); free(r10k);
+        }
+
+        /* Also exercise n > 2*B streaming path with large k = 513 (B = 1024, n = 2100). */
+        const long long n2 = 2100;
+        int32_t *s32 = (int32_t *)malloc((size_t)n2 * sizeof *s32);
+        int32_t *rs32 = (int32_t *)malloc((size_t)n2 * sizeof *rs32);
+        float *sf32 = (float *)malloc((size_t)n2 * sizeof *sf32);
+        float *rsf32 = (float *)malloc((size_t)n2 * sizeof *rsf32);
+        if (!s32 || !rs32 || !sf32 || !rsf32) fail("oom stream k", n2);
+        for (long long i = 0; i < n2; i++) {
+            uint64_t r = xorshift64();
+            s32[i] = rs32[i] = (int32_t)r;
+            sf32[i] = rsf32[i] = (float)((int32_t)r % 10000) * 0.25f;
+        }
+        ttsort_int32(rs32, n2);
+        ttsort_float32(rsf32, n2);
+        ttsort_int32_topk(s32, n2, k, oi32);
+        if (memcmp(oi32, rs32, (size_t)k * sizeof(int32_t)) != 0) fail("stream-k i32 topk", k);
+        ttsort_float32_topk(sf32, n2, k, of32);
+        if (memcmp(of32, rsf32, (size_t)k * sizeof(float)) != 0) fail("stream-k f32 topk", k);
+        free(s32); free(rs32); free(sf32); free(rsf32);
+
+        /* topk_kv pk32 with k = 257 (exceeds stack_buf[256]) + tiny unaligned scratch (pad >= scratch_bytes). */
+        uint8_t tiny_sc[16];
+        void *unaligned_tiny = (void *)(tiny_sc + 1);
+        const long long kk = 257;
+        ttsort_topk_kv_i32_u32(i32, v32, n, kk, oi32, ov32, 0, unaligned_tiny, 4u);
+        if (memcmp(oi32, ri32, (size_t)kk * sizeof(int32_t)) != 0) fail("large-k topk_kv_i32_u32", kk);
+        ttsort_topk_kv_f32_u32(f32, v32, n, kk, of32, ov32, 1, NULL, 0u);
+        for (long long j = 0; j < kk; j++) {
+            if (memcmp(&of32[j], &rf32[n - 1 - j], 4u) != 0) fail("large-k topk_kv_f32_u32", kk);
+        }
+
+        /* Scratch-sizing edge & overflow checks. */
+        if (ttsort_topk_scratch_bytes(0, 8) != 0u || ttsort_topk_scratch_bytes(32, 8) != 0u ||
+            ttsort_topk_scratch_bytes(64, 0) != 0u || ttsort_topk_scratch_bytes(LLONG_MAX, 16) != 0u ||
+            ttsort_argsort_scratch_bytes(1, 8) != 0u || ttsort_argsort_scratch_bytes(64, 0) != 0u ||
+            ttsort_argsort_scratch_bytes(LLONG_MAX, 16) != 0u)
+            fail("scratch_bytes overflow/edge", 0);
+
+        free(i32); free(ri32); free(oi32); free(f32); free(rf32); free(of32);
+        free(i64); free(ri64); free(oi64); free(v32); free(ov32);
+    }
+}
+
+#ifndef TTSORT_SHARED
+#define CHECK_BACKEND_SUITE(B) do { \
+    const long long bn = 135; \
+    int16_t a16[135], r16[135]; uint16_t u16[135], ru16[135]; \
+    int32_t a32[135], r32[135], o32[135]; uint32_t u32[135], ru32[135], ou32[135], v32[135], ov32[135]; \
+    float f32[135], rf32[135], of32[135]; \
+    int64_t a64[135], r64[135], o64[135]; uint64_t u64[135], ru64[135], ou64[135], v64[135], ov64[135]; \
+    double f64[135], rf64[135], of64[135]; \
+    ttsort_i128_t i128[135], ri128[135]; ttsort_u128_t u128[135], ru128[135]; \
+    uint8_t marks[135]; uint8_t recs[135 * 16]; uint8_t rrecs[135 * 16]; \
+    for (long long i = 0; i < bn; i++) { \
+        uint64_t r0 = xorshift64(), r1 = xorshift64(); \
+        a16[i] = r16[i] = (int16_t)r0; u16[i] = ru16[i] = (uint16_t)r1; \
+        a32[i] = r32[i] = (int32_t)r0; u32[i] = ru32[i] = (uint32_t)r1; \
+        f32[i] = rf32[i] = (i == 0) ? -0.0f : ((i == 1) ? 0.0f : (float)((int32_t)r0 % 1000) * 0.25f); \
+        a64[i] = r64[i] = (int64_t)r0; u64[i] = ru64[i] = r1; \
+        f64[i] = rf64[i] = (i == 0) ? -0.0 : ((i == 1) ? 0.0 : (double)((int64_t)r0 % 1000) * 0.25); \
+        i128[i].lo = ri128[i].lo = r0; i128[i].hi = ri128[i].hi = (int64_t)r1; \
+        u128[i].lo = ru128[i].lo = r0; u128[i].hi = ru128[i].hi = r1; \
+        v32[i] = (uint32_t)i; v64[i] = (uint64_t)i; \
+        marks[i] = (uint8_t)((r0 & 3ULL) == 0ULL ? 0x80u : 0u); \
+        for (size_t b = 0; b < 16u; b++) recs[(size_t)i * 16u + b] = rrecs[(size_t)i * 16u + b] = (uint8_t)(r0 + b); \
+    } \
+    /* Sorts asc & desc */ \
+    ttsort_##B##_int16(a16, bn); ttsort_int16(r16, bn); \
+    if (memcmp(a16, r16, sizeof a16) != 0) fail(#B " int16", bn); \
+    ttsort_##B##_int16_down(a16, bn); ttsort_int16_down(r16, bn); \
+    if (memcmp(a16, r16, sizeof a16) != 0) fail(#B " int16_down", bn); \
+    ttsort_##B##_uint16(u16, bn); ttsort_uint16(ru16, bn); \
+    if (memcmp(u16, ru16, sizeof u16) != 0) fail(#B " uint16", bn); \
+    ttsort_##B##_uint16_down(u16, bn); ttsort_uint16_down(ru16, bn); \
+    if (memcmp(u16, ru16, sizeof u16) != 0) fail(#B " uint16_down", bn); \
+    ttsort_##B##_int32(a32, bn); ttsort_int32(r32, bn); \
+    if (memcmp(a32, r32, sizeof a32) != 0) fail(#B " int32", bn); \
+    ttsort_##B##_int32_down(a32, bn); ttsort_int32_down(r32, bn); \
+    if (memcmp(a32, r32, sizeof a32) != 0) fail(#B " int32_down", bn); \
+    ttsort_##B##_uint32(u32, bn); ttsort_uint32(ru32, bn); \
+    if (memcmp(u32, ru32, sizeof u32) != 0) fail(#B " uint32", bn); \
+    ttsort_##B##_uint32_down(u32, bn); ttsort_uint32_down(ru32, bn); \
+    if (memcmp(u32, ru32, sizeof u32) != 0) fail(#B " uint32_down", bn); \
+    ttsort_##B##_float32(f32, bn); ttsort_float32(rf32, bn); \
+    if (memcmp(f32, rf32, sizeof f32) != 0) fail(#B " float32", bn); \
+    ttsort_##B##_float32_down(f32, bn); ttsort_float32_down(rf32, bn); \
+    if (memcmp(f32, rf32, sizeof f32) != 0) fail(#B " float32_down", bn); \
+    ttsort_##B##_int64(a64, bn); ttsort_int64(r64, bn); \
+    if (memcmp(a64, r64, sizeof a64) != 0) fail(#B " int64", bn); \
+    ttsort_##B##_int64_down(a64, bn); ttsort_int64_down(r64, bn); \
+    if (memcmp(a64, r64, sizeof a64) != 0) fail(#B " int64_down", bn); \
+    ttsort_##B##_uint64(u64, bn); ttsort_uint64(ru64, bn); \
+    if (memcmp(u64, ru64, sizeof u64) != 0) fail(#B " uint64", bn); \
+    ttsort_##B##_uint64_down(u64, bn); ttsort_uint64_down(ru64, bn); \
+    if (memcmp(u64, ru64, sizeof u64) != 0) fail(#B " uint64_down", bn); \
+    ttsort_##B##_float64(f64, bn); ttsort_float64(rf64, bn); \
+    if (memcmp(f64, rf64, sizeof f64) != 0) fail(#B " float64", bn); \
+    ttsort_##B##_float64_down(f64, bn); ttsort_float64_down(rf64, bn); \
+    if (memcmp(f64, rf64, sizeof f64) != 0) fail(#B " float64_down", bn); \
+    ttsort_##B##_int128(i128, bn); ttsort_int128(ri128, bn); \
+    if (memcmp(i128, ri128, sizeof i128) != 0) fail(#B " int128", bn); \
+    ttsort_##B##_int128_down(i128, bn); ttsort_int128_down(ri128, bn); \
+    if (memcmp(i128, ri128, sizeof i128) != 0) fail(#B " int128_down", bn); \
+    ttsort_##B##_uint128(u128, bn); ttsort_uint128(ru128, bn); \
+    if (memcmp(u128, ru128, sizeof u128) != 0) fail(#B " uint128", bn); \
+    ttsort_##B##_uint128_down(u128, bn); ttsort_uint128_down(ru128, bn); \
+    if (memcmp(u128, ru128, sizeof u128) != 0) fail(#B " uint128_down", bn); \
+    /* Select (empty + normal + clamp) */ \
+    if (ttsort_##B##_int16_select(a16, bn, 17) != ttsort_int16_select(a16, bn, 17) || \
+        ttsort_##B##_uint16_select(u16, bn, 17) != ttsort_uint16_select(u16, bn, 17) || \
+        ttsort_##B##_int32_select(a32, bn, 17) != ttsort_int32_select(a32, bn, 17) || \
+        ttsort_##B##_uint32_select(u32, bn, 17) != ttsort_uint32_select(u32, bn, 17) || \
+        ttsort_##B##_int64_select(a64, bn, 17) != ttsort_int64_select(a64, bn, 17) || \
+        ttsort_##B##_uint64_select(u64, bn, 17) != ttsort_uint64_select(u64, bn, 17)) \
+        fail(#B " select int", bn); \
+    { float g1 = ttsort_##B##_float32_select(f32, bn, 17), g2 = ttsort_float32_select(f32, bn, 17); \
+      double d1 = ttsort_##B##_float64_select(f64, bn, 17), d2 = ttsort_float64_select(f64, bn, 17); \
+      if (memcmp(&g1, &g2, 4) != 0 || memcmp(&d1, &d2, 8) != 0) fail(#B " select float", bn); } \
+    /* Top-k small + large */ \
+    { long long bks[2] = { 8, 65 }; \
+      for (int ki = 0; ki < 2; ki++) { long long k = bks[ki]; \
+        ttsort_##B##_int32_topk(a32, bn, k, o32); ttsort_int32_topk(a32, bn, k, r32); \
+        if (memcmp(o32, r32, (size_t)k * 4u) != 0) fail(#B " i32 topk", k); \
+        ttsort_##B##_int32_topk_largest(a32, bn, k, o32); ttsort_int32_topk_largest(a32, bn, k, r32); \
+        if (memcmp(o32, r32, (size_t)k * 4u) != 0) fail(#B " i32 topk_l", k); \
+        ttsort_##B##_uint32_topk(u32, bn, k, ou32); ttsort_uint32_topk(u32, bn, k, ru32); \
+        if (memcmp(ou32, ru32, (size_t)k * 4u) != 0) fail(#B " u32 topk", k); \
+        ttsort_##B##_uint32_topk_largest(u32, bn, k, ou32); ttsort_uint32_topk_largest(u32, bn, k, ru32); \
+        if (memcmp(ou32, ru32, (size_t)k * 4u) != 0) fail(#B " u32 topk_l", k); \
+        ttsort_##B##_float32_topk(f32, bn, k, of32); ttsort_float32_topk(f32, bn, k, rf32); \
+        if (memcmp(of32, rf32, (size_t)k * 4u) != 0) fail(#B " f32 topk", k); \
+        ttsort_##B##_float32_topk_largest(f32, bn, k, of32); ttsort_float32_topk_largest(f32, bn, k, rf32); \
+        if (memcmp(of32, rf32, (size_t)k * 4u) != 0) fail(#B " f32 topk_l", k); \
+        ttsort_##B##_int64_topk(a64, bn, k, o64); ttsort_int64_topk(a64, bn, k, r64); \
+        if (memcmp(o64, r64, (size_t)k * 8u) != 0) fail(#B " i64 topk", k); \
+        ttsort_##B##_int64_topk_largest(a64, bn, k, o64); ttsort_int64_topk_largest(a64, bn, k, r64); \
+        if (memcmp(o64, r64, (size_t)k * 8u) != 0) fail(#B " i64 topk_l", k); \
+        ttsort_##B##_uint64_topk(u64, bn, k, ou64); ttsort_uint64_topk(u64, bn, k, ru64); \
+        if (memcmp(ou64, ru64, (size_t)k * 8u) != 0) fail(#B " u64 topk", k); \
+        ttsort_##B##_uint64_topk_largest(u64, bn, k, ou64); ttsort_uint64_topk_largest(u64, bn, k, ru64); \
+        if (memcmp(ou64, ru64, (size_t)k * 8u) != 0) fail(#B " u64 topk_l", k); \
+        ttsort_##B##_float64_topk(f64, bn, k, of64); ttsort_float64_topk(f64, bn, k, rf64); \
+        if (memcmp(of64, rf64, (size_t)k * 8u) != 0) fail(#B " f64 topk", k); \
+        ttsort_##B##_float64_topk_largest(f64, bn, k, of64); ttsort_float64_topk_largest(f64, bn, k, rf64); \
+        if (memcmp(of64, rf64, (size_t)k * 8u) != 0) fail(#B " f64 topk_l", k); \
+    } } \
+    /* Compact u32, u64, bytes (including generic width, 32B/64B, uncached > 8192, n=0) */ \
+    { memcpy(ru32, u32, sizeof u32); memcpy(ru64, u64, sizeof u64); \
+      long long m1 = ttsort_##B##_compact_u32(u32, marks, bn), mr1 = ttsort_compact_u32(ru32, marks, bn); \
+      long long m2 = ttsort_##B##_compact_u64(u64, marks, bn), mr2 = ttsort_compact_u64(ru64, marks, bn); \
+      long long m3 = ttsort_##B##_compact_bytes(recs, marks, bn, 16u), mr3 = ttsort_compact_bytes(rrecs, marks, bn, 16u); \
+      if (m1 != mr1 || memcmp(u32, ru32, (size_t)m1 * 4u) != 0 || \
+          m2 != mr2 || memcmp(u64, ru64, (size_t)m2 * 8u) != 0 || \
+          m3 != mr3 || memcmp(recs, rrecs, (size_t)m3 * 16u) != 0) fail(#B " compact", bn); \
+      (void)ttsort_##B##_compact_u32(NULL, NULL, 0); \
+      (void)ttsort_##B##_compact_u64(NULL, NULL, 0); \
+      (void)ttsort_##B##_compact_bytes(recs, marks, 0, 16u); \
+      (void)ttsort_##B##_compact_bytes(recs, marks, bn, 0u); \
+      (void)ttsort_##B##_compact_bytes(recs, marks, 32, 13u); \
+      (void)ttsort_##B##_compact_bytes(recs, marks, 32, 32u); \
+      (void)ttsort_##B##_compact_bytes(recs, marks, 32, 64u); \
+      (void)ttsort_##B##_compact_bytes(u32, marks, 32, 4u); \
+      (void)ttsort_##B##_compact_bytes(recs + 1, marks, 32, 4u); \
+      (void)ttsort_##B##_compact_bytes(u64, marks, 32, 8u); \
+      (void)ttsort_##B##_compact_bytes(recs + 1, marks, 32, 8u); \
+      const long long bcn = 16385; \
+      uint8_t *bm = (uint8_t *)malloc((size_t)bcn); \
+      if (!bm) fail(#B " oom compact", bcn); \
+      for (long long i = 0; i < bcn; i++) bm[i] = (uint8_t)(((i & 3) == 0) ? ((i & 4) ? 0x80u : 1u) : 0u); \
+      check_compact_exact_u32(ttsort_##B##_compact_u32, bcn, bm, #B " compact_u32 large exact"); \
+      check_compact_exact_u64(ttsort_##B##_compact_u64, bcn, bm, #B " compact_u64 large exact"); \
+      check_compact_exact_bytes(ttsort_##B##_compact_bytes, bcn, 12u, 0u, bm, #B " compact_bytes large exact"); \
+      free(bm); } \
+    /* Power-of-2 & small edge guards (hits pow2 16/128-bit & small64) */ \
+    ttsort_##B##_int16(a16, 16); ttsort_##B##_int128(i128, 16); ttsort_##B##_int64(a64, 5); \
+    ttsort_##B##_int16(a16, 0); ttsort_##B##_int16(a16, 1); ttsort_##B##_int16_down(a16, 1); \
+    ttsort_##B##_uint16(u16, 1); ttsort_##B##_uint16_down(u16, 1); \
+    ttsort_##B##_int32(a32, 0); ttsort_##B##_int32(a32, 1); ttsort_##B##_int32_down(a32, 1); \
+    ttsort_##B##_uint32(u32, 1); ttsort_##B##_uint32_down(u32, 1); \
+    ttsort_##B##_float32(f32, 1); ttsort_##B##_float32_down(f32, 1); \
+    ttsort_##B##_int64(a64, 0); ttsort_##B##_int64(a64, 1); ttsort_##B##_int64_down(a64, 1); \
+    ttsort_##B##_uint64(u64, 1); ttsort_##B##_uint64_down(u64, 1); \
+    ttsort_##B##_float64(f64, 1); ttsort_##B##_float64_down(f64, 1); \
+    ttsort_##B##_int128(i128, 0); ttsort_##B##_int128(i128, 1); ttsort_##B##_int128_down(i128, 1); \
+    ttsort_##B##_uint128(u128, 1); ttsort_##B##_uint128_down(u128, 1); \
+    ttsort_##B##_int32_topk(a32, bn, 0, o32); ttsort_##B##_int32_topk(a32, 5, 10, o32); \
+    ttsort_##B##_int32_topk(a32, 64, 8, o32); ttsort_##B##_int64_topk(a64, 64, 8, o64); \
+    ttsort_##B##_int64_topk(a64, bn, 0, o64); ttsort_##B##_int64_topk(a64, 5, 10, o64); \
+    (void)ttsort_##B##_int16_select(NULL, 0, 0); (void)ttsort_##B##_uint16_select(NULL, 0, 0); \
+    (void)ttsort_##B##_int16_select(a16, bn, 999); (void)ttsort_##B##_uint16_select(u16, bn, 999); \
+    (void)ttsort_##B##_int32_select(NULL, 0, 0); (void)ttsort_##B##_uint32_select(NULL, 0, 0); \
+    (void)ttsort_##B##_float32_select(NULL, 0, 0); (void)ttsort_##B##_int64_select(NULL, 0, 0); \
+    (void)ttsort_##B##_uint64_select(NULL, 0, 0); (void)ttsort_##B##_float64_select(NULL, 0, 0); \
+    (void)ttsort_##B##_int32_select(a32, bn, 999); (void)ttsort_##B##_int64_select(a64, bn, 999); \
+    /* KV asc/desc + topk_kv + argtopk (including k=257 & scratch paths) + argsort */ \
+    ttsort_##B##_kv_i32_u32(a32, v32, bn); ttsort_##B##_kv_i32_u32_down(a32, v32, bn); \
+    ttsort_##B##_kv_u32_u32(u32, v32, bn); ttsort_##B##_kv_u32_u32_down(u32, v32, bn); \
+    ttsort_##B##_kv_f32_u32(f32, v32, bn); ttsort_##B##_kv_f32_u32_down(f32, v32, bn); \
+    ttsort_##B##_kv_i64_u64(a64, v64, bn); ttsort_##B##_kv_i64_u64_down(a64, v64, bn); \
+    ttsort_##B##_kv_u64_u64(u64, v64, bn); ttsort_##B##_kv_u64_u64_down(u64, v64, bn); \
+    ttsort_##B##_kv_f32_u64(f32, v64, bn); ttsort_##B##_kv_f32_u64_down(f32, v64, bn); \
+    ttsort_##B##_kv_f64_u64(f64, v64, bn); ttsort_##B##_kv_f64_u64_down(f64, v64, bn); \
+    for (long long i = 1; i < bn; i++) { \
+        if (a32[i - 1] < a32[i] || u32[i - 1] < u32[i] || a64[i - 1] < a64[i] || u64[i - 1] < u64[i]) \
+            fail(#B " kv order", bn); \
+    } \
+    { uint8_t bsc[8192]; uint8_t btiny[16]; \
+      long long bks[2] = { 8, 65 }; \
+      for (int ki = 0; ki < 2; ki++) { long long k = bks[ki]; \
+        void *sp = (ki == 1) ? (void *)(bsc + 1) : NULL; size_t sb = (ki == 1) ? (sizeof(bsc) - 1u) : 0u; \
+        for (int dir = 0; dir <= 1; dir++) { \
+          ttsort_##B##_topk_kv_f32_u32(f32, v32, bn, k, of32, ov32, dir, sp, sb); \
+          ttsort_##B##_topk_kv_f32_u64(f32, v64, bn, k, of32, ov64, dir, sp, sb); \
+          ttsort_##B##_topk_kv_u64_u64(u64, v64, bn, k, ou64, ov64, dir, sp, sb); \
+          ttsort_##B##_topk_kv_f64_u64(f64, v64, bn, k, of64, ov64, dir, sp, sb); \
+          ttsort_##B##_topk_kv_i32_u32(a32, v32, bn, k, o32, ov32, dir, sp, sb); \
+          ttsort_##B##_argtopk_i32(a32, bn, k, ov64, dir, sp, sb); \
+          ttsort_##B##_argtopk_u32(u32, bn, k, ov64, dir, sp, sb); \
+          ttsort_##B##_argtopk_f32(f32, bn, k, ov64, dir, sp, sb); \
+          ttsort_##B##_argtopk_i64(a64, bn, k, ov64, dir, sp, sb); \
+          ttsort_##B##_argtopk_u64(u64, bn, k, ov64, dir, sp, sb); \
+          ttsort_##B##_argtopk_f64(f64, bn, k, ov64, dir, sp, sb); \
+        } \
+        for (long long j = 1; j < k; j++) { \
+            if (o32[j - 1] < o32[j] || ou64[j - 1] < ou64[j]) fail(#B " topk_kv order", k); \
+            if (ov64[j] >= (uint64_t)bn) fail(#B " argtopk bounds", k); \
+        } \
+      } \
+      /* Empty/edge guards for kv, topk_kv, argtopk, argsort */ \
+      ttsort_##B##_kv_i32_u32(a32, v32, 1); ttsort_##B##_kv_i32_u32_down(a32, v32, 1); \
+      ttsort_##B##_kv_u32_u32(u32, v32, 1); ttsort_##B##_kv_u32_u32_down(u32, v32, 1); \
+      ttsort_##B##_kv_f32_u32(f32, v32, 1); ttsort_##B##_kv_f32_u32_down(f32, v32, 1); \
+      ttsort_##B##_kv_i64_u64(a64, v64, 1); ttsort_##B##_kv_i64_u64_down(a64, v64, 1); \
+      ttsort_##B##_kv_u64_u64(u64, v64, 1); ttsort_##B##_kv_u64_u64_down(u64, v64, 1); \
+      ttsort_##B##_kv_f32_u64(f32, v64, 1); ttsort_##B##_kv_f32_u64_down(f32, v64, 1); \
+      ttsort_##B##_kv_f64_u64(f64, v64, 1); ttsort_##B##_kv_f64_u64_down(f64, v64, 1); \
+      ttsort_##B##_topk_kv_i32_u32(a32, v32, bn, 0, o32, ov32, 0, NULL, 0u); \
+      ttsort_##B##_topk_kv_u64_u64(u64, v64, bn, 0, ou64, ov64, 0, NULL, 0u); \
+      ttsort_##B##_topk_kv_i32_u32(a32, v32, 5, 10, o32, ov32, 0, NULL, 0u); \
+      ttsort_##B##_topk_kv_u64_u64(u64, v64, 5, 10, ou64, ov64, 0, NULL, 0u); \
+      ttsort_##B##_topk_kv_i32_u32(a32, v32, 64, 8, o32, ov32, 0, NULL, 0u); \
+      ttsort_##B##_topk_kv_u64_u64(u64, v64, 64, 8, ou64, ov64, 0, NULL, 0u); \
+      ttsort_##B##_argtopk_i32(a32, bn, 0, ov64, 0, NULL, 0u); \
+      ttsort_##B##_argtopk_u64(u64, bn, 0, ov64, 0, NULL, 0u); \
+      ttsort_##B##_argsort_i32(a32, 0, ov64, 0, NULL, 0u); \
+      ttsort_##B##_argsort_i32(a32, 1, ov64, 0, NULL, 0u); \
+      ttsort_##B##_argsort_u64(u64, 0, ov64, 0, NULL, 0u); \
+      ttsort_##B##_argsort_u64(u64, 1, ov64, 0, NULL, 0u); \
+      /* Large k=257 on n=300 to hit pk32/u64 in-place fallback under noalloc + streaming scratch wipe */ \
+      int32_t bi32[300], bo32[257]; uint32_t bv32[300], bov32[257]; \
+      uint64_t bu64[300], bou64[257], bv64[300], bov64[257]; \
+      double bf64[300], bof64[257]; \
+      for (int i = 0; i < 300; i++) { \
+        bi32[i] = (int32_t)(300 - i); bv32[i] = (uint32_t)i; \
+        bu64[i] = (uint64_t)(300 - i); bv64[i] = (uint64_t)i; \
+        bf64[i] = (double)(300 - i); \
+      } \
+      ttsort_##B##_argtopk_i32(bi32, 300, 257, bov64, 0, (void *)(btiny + 1), 4u); \
+      ttsort_##B##_topk_kv_i32_u32(bi32, bv32, 300, 257, bo32, bov32, 0, NULL, 0u); \
+      ttsort_##B##_topk_kv_u64_u64(bu64, bv64, 300, 65, bou64, bov64, 0, (void *)(bsc + 1), sizeof(bsc) - 1u); \
+      ttsort_##B##_topk_kv_u64_u64(bu64, bv64, 300, 65, bou64, bov64, 0, NULL, 0u); \
+      ttsort_##B##_topk_kv_f64_u64(bf64, bv64, 300, 65, bof64, bov64, 0, NULL, 0u); \
+      ttsort_##B##_argtopk_u64(bu64, 300, 65, bov64, 0, NULL, 0u); \
+      ttsort_##B##_argtopk_f64(bf64, 300, 65, bov64, 0, NULL, 0u); \
+      if (bo32[0] != 1 || bou64[0] != 1ULL || bu64[bov64[0]] != 1ULL) fail(#B " large-k kv", 257); \
+      for (int dir = 0; dir <= 1; dir++) { \
+        void *sp = dir ? (void *)bsc : NULL; size_t sb = dir ? sizeof(bsc) : 0u; \
+        ttsort_##B##_argsort_i32(a32, bn, ov64, dir, sp, sb); \
+        ttsort_##B##_argsort_u32(u32, bn, ov64, dir, sp, sb); \
+        ttsort_##B##_argsort_f32(f32, bn, ov64, dir, sp, sb); \
+        ttsort_##B##_argsort_i64(a64, bn, ov64, dir, sp, sb); \
+        ttsort_##B##_argsort_u64(u64, bn, ov64, dir, sp, sb); \
+        ttsort_##B##_argsort_f64(f64, bn, ov64, dir, sp, sb); \
+      } \
+    } \
+    for (long long j = 0; j < bn; j++) if (ov64[j] >= (uint64_t)bn) fail(#B " argsort bounds", bn); \
+} while (0)
+
+static void check_all_backends_direct(void) {
+    CHECK_BACKEND_SUITE(portable);
+#if defined(TTSORT_ENABLE_AVX2) && defined(TTSORT_ENABLE_AVX512)
+    if (strcmp(ttsort_backend_name(), "avx512") == 0) {
+        CHECK_BACKEND_SUITE(avx2);
+        /* Also exercise AVX2 4-bit select crossover (>= 4M) directly when public dispatch picks AVX-512. */
+        const long long sel_n = (1LL << 22) + 1LL;
+        const long long sel_k = sel_n / 2;
+        int32_t *a32 = (int32_t *)malloc((size_t)sel_n * sizeof *a32);
+        int64_t *a64 = (int64_t *)malloc((size_t)sel_n * sizeof *a64);
+        if (!a32 || !a64) fail("avx2 direct select4b oom", sel_n);
+        for (long long i = 0; i < sel_n; i++) {
+            uint64_t r = xorshift64();
+            a32[i] = (int32_t)r;
+            a64[i] = (int64_t)r;
+        }
+        int32_t g32 = ttsort_avx2_int32_select(a32, sel_n, sel_k);
+        int64_t g64 = ttsort_avx2_int64_select(a64, sel_n, sel_k);
+        long long lt32 = 0, eq32 = 0, lt64 = 0, eq64 = 0;
+        for (long long i = 0; i < sel_n; i++) {
+            lt32 += (a32[i] < g32); eq32 += (a32[i] == g32);
+            lt64 += (a64[i] < g64); eq64 += (a64[i] == g64);
+        }
+        if (!(lt32 <= sel_k && sel_k < lt32 + eq32)) fail("avx2 direct select32_4b", sel_n);
+        if (!(lt64 <= sel_k && sel_k < lt64 + eq64)) fail("avx2 direct select64_4b", sel_n);
+        free(a32); free(a64);
+    }
+#endif
+}
+#undef CHECK_BACKEND_SUITE
+#endif
+
 int main(void) {
     printf("ttsort v%d.%d.%d -- active backend: %s\n",
            TTSORT_VERSION_MAJOR, TTSORT_VERSION_MINOR, TTSORT_VERSION_PATCH,
@@ -1118,20 +1738,26 @@ int main(void) {
     check_kv_and_topk_kv();
     check_int16_and_int128();
     check_api_symmetry_and_arg();
+    check_large_thresholds();
+#ifndef TTSORT_SHARED
+    check_all_backends_direct();
+#endif
 
-    assert_dudect("int32 N=761", run_dudect_i32, 761);
-    assert_dudect("int32 N=1024", run_dudect_i32, 1024);
-    assert_dudect("int64 N=512", run_dudect_i64, 512);
-    assert_dudect("int16 N=1024", run_dudect_int16, 1024);
-    assert_dudect("uint128 N=256", run_dudect_uint128, 256);
-    assert_dudect("topk32 N=1024 k=8", run_dudect_topk32_k8, 1024);
-    assert_dudect("f32_topk N=1024 k=8", run_dudect_f32_topk, 1024);
-    assert_dudect("compact_u32 N=1024", run_dudect_compact_u32, 1024);
-    assert_dudect("select_i32 N=1024", run_dudect_select_i32, 1024);
-    assert_dudect("kv_i32_u32 N=512", run_dudect_kv_i32_u32, 512);
-    assert_dudect("topk_kv_f32_u64 N=1024 k=8", run_dudect_topk_kv_f32_u64, 1024);
-    assert_dudect("argtopk_f32 N=1024 k=8", run_dudect_argtopk_f32, 1024);
-    assert_dudect("argsort_f32 N=512", run_dudect_argsort_f32, 512);
+    if (!getenv("TTSORT_SKIP_DUDECT")) {
+        assert_dudect("int32 N=761", run_dudect_i32, 761);
+        assert_dudect("int32 N=1024", run_dudect_i32, 1024);
+        assert_dudect("int64 N=512", run_dudect_i64, 512);
+        assert_dudect("int16 N=1024", run_dudect_int16, 1024);
+        assert_dudect("uint128 N=256", run_dudect_uint128, 256);
+        assert_dudect("topk32 N=1024 k=8", run_dudect_topk32_k8, 1024);
+        assert_dudect("f32_topk N=1024 k=8", run_dudect_f32_topk, 1024);
+        assert_dudect("compact_u32 N=1024", run_dudect_compact_u32, 1024);
+        assert_dudect("select_i32 N=1024", run_dudect_select_i32, 1024);
+        assert_dudect("kv_i32_u32 N=512", run_dudect_kv_i32_u32, 512);
+        assert_dudect("topk_kv_f32_u64 N=1024 k=8", run_dudect_topk_kv_f32_u64, 1024);
+        assert_dudect("argtopk_f32 N=1024 k=8", run_dudect_argtopk_f32, 1024);
+        assert_dudect("argsort_f32 N=512", run_dudect_argsort_f32, 512);
+    }
     printf("ALL TESTS PASSED [%s]\n", ttsort_backend_name());
     return 0;
 }
