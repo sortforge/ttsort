@@ -267,12 +267,18 @@ static double dudect_t(const DudectStat *st) {
     return (st->m[0] - st->m[1]) / sqrt(v0 / (double)st->c[0] + v1 / (double)st->c[1] + 1e-12);
 }
 
+/* Volatile barrier prevents Clang/GCC from loop-unswitching cls == 0 into memset. */
+static uint64_t dudect_class_mask(int cls) {
+    volatile uint64_t m = cls ? ~0ULL : 0ULL;
+    return m;
+}
+
 static double run_dudect_i32(long long n, int samples) {
     int32_t *buf = (int32_t *)malloc((size_t)n * sizeof(int32_t));
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++) buf[j] = (int32_t)(xorshift64() & mask);
         uint64_t t0 = ct_ticks();
         ttsort_int32(buf, n);
@@ -288,7 +294,7 @@ static double run_dudect_i64(long long n, int samples) {
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++) buf[j] = (int64_t)(xorshift64() & mask);
         uint64_t t0 = ct_ticks();
         ttsort_int64(buf, n);
@@ -305,7 +311,7 @@ static double run_dudect_topk32(long long n, long long k, int samples) {
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++) buf[j] = (int32_t)(xorshift64() & mask);
         uint64_t t0 = ct_ticks();
         ttsort_int32_topk(buf, n, k, out);
@@ -612,7 +618,7 @@ static double run_dudect_compact_u32(long long n, int samples) {
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? 1ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls) & 1ULL;
         for (long long j = 0; j < n; j++) {
             buf[j] = (uint32_t)xorshift64();
             marks[j] = (uint8_t)(xorshift64() & mask);
@@ -632,7 +638,7 @@ static double run_dudect_select_i32(long long n, int samples) {
     volatile int32_t sink = 0;
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++) buf[j] = (int32_t)(xorshift64() & mask);
         uint64_t t0 = ct_ticks();
         sink ^= ttsort_int32_select(buf, n, n / 2);
@@ -650,7 +656,7 @@ static double run_dudect_kv_i32_u32(long long n, int samples) {
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++) { keys[j] = (int32_t)(xorshift64() & mask); vals[j] = (uint32_t)j; }
         uint64_t t0 = ct_ticks();
         ttsort_kv_i32_u32(keys, vals, n);
@@ -668,7 +674,7 @@ static double run_dudect_topk_kv_f32_u64(long long n, int samples) {
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++) {
             keys[j] = (float)((int32_t)(xorshift64() & mask) % 10000) * 0.25f;
             vals[j] = (uint64_t)j;
@@ -1005,7 +1011,7 @@ static double run_dudect_int16(long long n, int samples) {
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++) buf[j] = (int16_t)(xorshift64() & mask);
         uint64_t t0 = ct_ticks();
         ttsort_int16(buf, n);
@@ -1021,7 +1027,7 @@ static double run_dudect_uint128(long long n, int samples) {
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++) {
             buf[j].lo = xorshift64() & mask;
             buf[j].hi = xorshift64() & mask;
@@ -1041,7 +1047,7 @@ static double run_dudect_f32_topk(long long n, int samples) {
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++)
             buf[j] = (float)((int32_t)(xorshift64() & mask) % 10000) * 0.25f;
         uint64_t t0 = ct_ticks();
@@ -1059,7 +1065,7 @@ static double run_dudect_argtopk_f32(long long n, int samples) {
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++)
             keys[j] = (float)((int32_t)(xorshift64() & mask) % 10000) * 0.25f;
         uint64_t t0 = ct_ticks();
@@ -1079,7 +1085,7 @@ static double run_dudect_argsort_f32(long long n, int samples) {
     DudectStat st = {{0.0, 0.0}, {0.0, 0.0}, {0, 0}};
     for (int i = 0; i < samples; i++) {
         int cls = (int)(xorshift64() & 1ULL);
-        uint64_t mask = cls ? ~0ULL : 0ULL;
+        uint64_t mask = dudect_class_mask(cls);
         for (long long j = 0; j < n; j++)
             keys[j] = (float)((int32_t)(xorshift64() & mask) % 10000) * 0.25f;
         uint64_t t0 = ct_ticks();
