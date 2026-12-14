@@ -213,61 +213,46 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
     if (size < 16) return CMP_FN(cmp_pow2_small_u32)(x, marks, size, z);
     uint32_t P_vec[512];
     const int use_cache = (size <= 512LL * 16LL);
+    const uint32_t ob = ttsort_optblocker_32;
     uint64_t running = z;
-    /* Fused single-pass in-register butterfly for s = 0, 1, 2, 3 (L = 16). */
+    /* Fused single-pass in-register butterfly for s = 0, 1, 2, 3 (L = 16).
+     * Fold stage-0/1 bitmasks incrementally to keep all prefix counts in GPRs (zero stack spills). */
     for (long long c = 0; c < size; c += 16) {
-        uint64_t q1  = running + (uint64_t)ttsort_ct_norm_mark(marks[c + 0]);
-        uint64_t q2  = q1  + (uint64_t)ttsort_ct_norm_mark(marks[c + 1]);
-        uint64_t q3  = q2  + (uint64_t)ttsort_ct_norm_mark(marks[c + 2]);
-        uint64_t q4  = q3  + (uint64_t)ttsort_ct_norm_mark(marks[c + 3]);
-        uint64_t q5  = q4  + (uint64_t)ttsort_ct_norm_mark(marks[c + 4]);
-        uint64_t q6  = q5  + (uint64_t)ttsort_ct_norm_mark(marks[c + 5]);
-        uint64_t q7  = q6  + (uint64_t)ttsort_ct_norm_mark(marks[c + 6]);
-        uint64_t q8  = q7  + (uint64_t)ttsort_ct_norm_mark(marks[c + 7]);
-        uint64_t q9  = q8  + (uint64_t)ttsort_ct_norm_mark(marks[c + 8]);
-        uint64_t q10 = q9  + (uint64_t)ttsort_ct_norm_mark(marks[c + 9]);
-        uint64_t q11 = q10 + (uint64_t)ttsort_ct_norm_mark(marks[c + 10]);
-        uint64_t q12 = q11 + (uint64_t)ttsort_ct_norm_mark(marks[c + 11]);
-        uint64_t q13 = q12 + (uint64_t)ttsort_ct_norm_mark(marks[c + 12]);
-        uint64_t q14 = q13 + (uint64_t)ttsort_ct_norm_mark(marks[c + 13]);
-        uint64_t q15 = q14 + (uint64_t)ttsort_ct_norm_mark(marks[c + 14]);
-        uint64_t q16 = q15 + (uint64_t)ttsort_ct_norm_mark(marks[c + 15]);
-        running = q16;
+        uint64_t r = running;
+        uint32_t t0 = 0, t1 = 0, q4 = 0, q8 = 0, q12 = 0;
+        for (int j = 0; j < 16; j += 2) {
+            r += (uint64_t)ttsort_ct_norm_mark(marks[c + j]);
+            t0 |= (1u ^ ((uint32_t)r & 1u)) << j;
+            r += (uint64_t)ttsort_ct_norm_mark(marks[c + j + 1]);
+            if ((j & 2) == 0) {
+                uint32_t q = (uint32_t)r;
+                t1 |= ((1u ^ (q & 1u) ^ ((q >> 1) & 1u)) | ((1u ^ ((q >> 1) & 1u)) << 1)) << j;
+            }
+            if (j == 2) q4 = (uint32_t)r;
+            if (j == 6) q8 = (uint32_t)r;
+            if (j == 10) q12 = (uint32_t)r;
+        }
+        running = r;
         if (use_cache) P_vec[c >> 4] = (uint32_t)running;
 
         __m512i v = _mm512_loadu_si512((const void *)(x + c));
 
-        /* s = 0 (d = 1) */
-        uint32_t bm0 = ((1u ^ ((uint32_t)q1  & 1u)) * 0x0003u) |
-                       ((1u ^ ((uint32_t)q3  & 1u)) * 0x000Cu) |
-                       ((1u ^ ((uint32_t)q5  & 1u)) * 0x0030u) |
-                       ((1u ^ ((uint32_t)q7  & 1u)) * 0x00C0u) |
-                       ((1u ^ ((uint32_t)q9  & 1u)) * 0x0300u) |
-                       ((1u ^ ((uint32_t)q11 & 1u)) * 0x0C00u) |
-                       ((1u ^ ((uint32_t)q13 & 1u)) * 0x3000u) |
-                       ((1u ^ ((uint32_t)q15 & 1u)) * 0xC000u);
+        /* s = 0 (d = 1): pack 1-bit pair flags and double via t0 | (t0 << 1) (zero cmov/branch). */
+        uint32_t bm0 = (t0 | (t0 << 1)) ^ ob;
         v = _mm512_mask_mov_epi32(v, (__mmask16)bm0, _mm512_shuffle_epi32(v, (_MM_PERM_ENUM)0xB1));
 
         /* s = 1 (d = 2) */
-        uint32_t bm1 =
-            ((((1u ^ ((uint32_t)q2  & 1u)) ^ (((uint32_t)q2  >> 1) & 1u)) * 0x0005u) |
-             ((1u ^ (((uint32_t)q2  >> 1) & 1u)) * 0x000Au)) |
-            ((((1u ^ ((uint32_t)q6  & 1u)) ^ (((uint32_t)q6  >> 1) & 1u)) * 0x0050u) |
-             ((1u ^ (((uint32_t)q6  >> 1) & 1u)) * 0x00A0u)) |
-            ((((1u ^ ((uint32_t)q10 & 1u)) ^ (((uint32_t)q10 >> 1) & 1u)) * 0x0500u) |
-             ((1u ^ (((uint32_t)q10 >> 1) & 1u)) * 0x0A00u)) |
-            ((((1u ^ ((uint32_t)q14 & 1u)) ^ (((uint32_t)q14 >> 1) & 1u)) * 0x5000u) |
-             ((1u ^ (((uint32_t)q14 >> 1) & 1u)) * 0xA000u));
+        uint32_t bm1 = (t1 | (t1 << 2)) ^ ob;
         v = _mm512_mask_mov_epi32(v, (__mmask16)bm1, _mm512_shuffle_epi32(v, (_MM_PERM_ENUM)0x4E));
 
         /* s = 2 (d = 4) */
-        uint32_t h2a = (((0xFu << ((uint32_t)q4  & 3u)) & 0xFu) ^ ((0u - (((uint32_t)q4  >> 2) & 1u)) & 0xFu));
-        uint32_t h2b = (((0xFu << ((uint32_t)q12 & 3u)) & 0xFu) ^ ((0u - (((uint32_t)q12 >> 2) & 1u)) & 0xFu));
+        uint32_t h2a = ((0xFu << (q4  & 3u)) ^ ((0u - ((q4  >> 2) & 1u)) ^ ob)) & 0xFu;
+        uint32_t h2b = ((0xFu << (q12 & 3u)) ^ ((0u - ((q12 >> 2) & 1u)) ^ ob)) & 0xFu;
         uint32_t bm2 = (h2a | (h2a << 4)) | ((h2b | (h2b << 4)) << 8);
         v = _mm512_mask_mov_epi32(v, (__mmask16)bm2, _mm512_shuffle_i32x4(v, v, 0xB1));
 
         /* s = 3 (d = 8) */
-        uint32_t h3 = (((0xFFu << ((uint32_t)q8 & 7u)) & 0xFFu) ^ ((0u - (((uint32_t)q8 >> 3) & 1u)) & 0xFFu));
+        uint32_t h3 = ((0xFFu << (q8 & 7u)) ^ ((0u - ((q8 >> 3) & 1u)) ^ ob)) & 0xFFu;
         uint32_t bm3 = h3 | (h3 << 8);
         v = _mm512_mask_mov_epi32(v, (__mmask16)bm3, _mm512_shuffle_i32x4(v, v, 0x4E));
 
@@ -280,6 +265,7 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
     if (size < 8) return CMP_FN(cmp_pow2_small_u32)(x, marks, size, z);
     uint32_t P_vec[512];
     const int use_cache = (size <= 512LL * 8LL);
+    const uint32_t ob = ttsort_optblocker_32;
     uint64_t running = z;
     const __m256i v_bits = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
     /* Fused single-pass in-register butterfly for s = 0, 1, 2 (L = 8). */
@@ -298,10 +284,11 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
         __m256i v = _mm256_loadu_si256((const __m256i *)(x + c));
 
         /* s = 0 (d = 1) */
-        uint32_t bm0 = ((1u ^ ((uint32_t)q1 & 1u)) * 0x03u) |
-                       ((1u ^ ((uint32_t)q3 & 1u)) * 0x0Cu) |
-                       ((1u ^ ((uint32_t)q5 & 1u)) * 0x30u) |
-                       ((1u ^ ((uint32_t)q7 & 1u)) * 0xC0u);
+        uint32_t t0 = (1u ^ ((uint32_t)q1 & 1u))
+                    | ((1u ^ ((uint32_t)q3 & 1u)) << 2)
+                    | ((1u ^ ((uint32_t)q5 & 1u)) << 4)
+                    | ((1u ^ ((uint32_t)q7 & 1u)) << 6);
+        uint32_t bm0 = (t0 | (t0 << 1)) ^ ob;
         __m256i m0 = _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32((int32_t)bm0), v_bits), v_bits);
         __m256i p0 = _mm256_shuffle_epi32(v, 0xB1);
         __m256i d0 = _mm256_and_si256(_mm256_xor_si256(v, p0), m0);
@@ -309,11 +296,11 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
         v = _mm256_xor_si256(v, d0);
 
         /* s = 1 (d = 2) */
-        uint32_t bm1 =
-            ((((1u ^ ((uint32_t)q2 & 1u)) ^ (((uint32_t)q2 >> 1) & 1u)) * 0x05u) |
-             ((1u ^ (((uint32_t)q2 >> 1) & 1u)) * 0x0Au)) |
-            ((((1u ^ ((uint32_t)q6 & 1u)) ^ (((uint32_t)q6 >> 1) & 1u)) * 0x50u) |
-             ((1u ^ (((uint32_t)q6 >> 1) & 1u)) * 0xA0u));
+        uint32_t t1 = (1u ^ ((uint32_t)q2 & 1u) ^ (((uint32_t)q2 >> 1) & 1u))
+                    | ((1u ^ (((uint32_t)q2 >> 1) & 1u)) << 1)
+                    | ((1u ^ ((uint32_t)q6 & 1u) ^ (((uint32_t)q6 >> 1) & 1u)) << 4)
+                    | ((1u ^ (((uint32_t)q6 >> 1) & 1u)) << 5);
+        uint32_t bm1 = (t1 | (t1 << 2)) ^ ob;
         __m256i m1 = _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32((int32_t)bm1), v_bits), v_bits);
         __m256i p1 = _mm256_shuffle_epi32(v, 0x4E);
         __m256i d1 = _mm256_and_si256(_mm256_xor_si256(v, p1), m1);
@@ -321,7 +308,7 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
         v = _mm256_xor_si256(v, d1);
 
         /* s = 2 (d = 4) */
-        uint32_t h2 = (((0xFu << ((uint32_t)q4 & 3u)) & 0xFu) ^ ((0u - (((uint32_t)q4 >> 2) & 1u)) & 0xFu));
+        uint32_t h2 = ((0xFu << ((uint32_t)q4 & 3u)) ^ ((0u - (((uint32_t)q4 >> 2) & 1u)) ^ ob)) & 0xFu;
         uint32_t bm2 = h2 | (h2 << 4);
         __m256i m2 = _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32((int32_t)bm2), v_bits), v_bits);
         __m256i p2 = _mm256_permute2x128_si256(v, v, 0x01);
@@ -350,10 +337,12 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
         if (use_cache) P_vec[c >> 2] = (uint32_t)running;
 
         uint32x4_t v = vld1q_u32(x + c);
-        uint32_t bm0 = ((1u ^ ((uint32_t)q1 & 1u)) * 0x3u) | ((1u ^ ((uint32_t)q3 & 1u)) * 0xCu);
+        uint32_t t0 = (1u ^ ((uint32_t)q1 & 1u)) | ((1u ^ ((uint32_t)q3 & 1u)) << 2);
+        uint32_t bm0 = (t0 | (t0 << 1)) ^ ttsort_optblocker_32;
         v = vbslq_u32(vtstq_u32(vdupq_n_u32(bm0), v_bits), vrev64q_u32(v), v);
-        uint32_t bm1 = ((((1u ^ ((uint32_t)q2 & 1u)) ^ (((uint32_t)q2 >> 1) & 1u)) * 0x5u) |
-                        ((1u ^ (((uint32_t)q2 >> 1) & 1u)) * 0xAu));
+        uint32_t t1 = (1u ^ ((uint32_t)q2 & 1u) ^ (((uint32_t)q2 >> 1) & 1u))
+                    | ((1u ^ (((uint32_t)q2 >> 1) & 1u)) << 1);
+        uint32_t bm1 = (t1 | (t1 << 2)) ^ ttsort_optblocker_32;
         v = vbslq_u32(vtstq_u32(vdupq_n_u32(bm1), v_bits), vextq_u32(v, v, 2), v);
         vst1q_u32(x + c, v);
     }
@@ -452,6 +441,7 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
     if (size < 8) return CMP_FN(cmp_pow2_small_u64)(x, marks, size, z);
     uint32_t P_vec[512];
     const int use_cache = (size <= 512LL * 8LL);
+    const uint32_t ob = ttsort_optblocker_32;
     uint64_t running = z;
     for (long long c = 0; c < size; c += 8) {
         uint64_t q1 = running + (uint64_t)ttsort_ct_norm_mark(marks[c + 0]);
@@ -467,20 +457,21 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
 
         __m512i v = _mm512_loadu_si512((const void *)(x + c));
 
-        uint32_t bm0 = ((1u ^ ((uint32_t)q1 & 1u)) * 0x03u) |
-                       ((1u ^ ((uint32_t)q3 & 1u)) * 0x0Cu) |
-                       ((1u ^ ((uint32_t)q5 & 1u)) * 0x30u) |
-                       ((1u ^ ((uint32_t)q7 & 1u)) * 0xC0u);
+        uint32_t t0 = (1u ^ ((uint32_t)q1 & 1u))
+                    | ((1u ^ ((uint32_t)q3 & 1u)) << 2)
+                    | ((1u ^ ((uint32_t)q5 & 1u)) << 4)
+                    | ((1u ^ ((uint32_t)q7 & 1u)) << 6);
+        uint32_t bm0 = (t0 | (t0 << 1)) ^ ob;
         v = _mm512_mask_mov_epi64(v, (__mmask8)bm0, _mm512_permutex_epi64(v, 0xB1));
 
-        uint32_t bm1 =
-            ((((1u ^ ((uint32_t)q2 & 1u)) ^ (((uint32_t)q2 >> 1) & 1u)) * 0x05u) |
-             ((1u ^ (((uint32_t)q2 >> 1) & 1u)) * 0x0Au)) |
-            ((((1u ^ ((uint32_t)q6 & 1u)) ^ (((uint32_t)q6 >> 1) & 1u)) * 0x50u) |
-             ((1u ^ (((uint32_t)q6 >> 1) & 1u)) * 0xA0u));
+        uint32_t t1 = (1u ^ ((uint32_t)q2 & 1u) ^ (((uint32_t)q2 >> 1) & 1u))
+                    | ((1u ^ (((uint32_t)q2 >> 1) & 1u)) << 1)
+                    | ((1u ^ ((uint32_t)q6 & 1u) ^ (((uint32_t)q6 >> 1) & 1u)) << 4)
+                    | ((1u ^ (((uint32_t)q6 >> 1) & 1u)) << 5);
+        uint32_t bm1 = (t1 | (t1 << 2)) ^ ob;
         v = _mm512_mask_mov_epi64(v, (__mmask8)bm1, _mm512_permutex_epi64(v, 0x4E));
 
-        uint32_t h2 = (((0xFu << ((uint32_t)q4 & 3u)) & 0xFu) ^ ((0u - (((uint32_t)q4 >> 2) & 1u)) & 0xFu));
+        uint32_t h2 = ((0xFu << ((uint32_t)q4 & 3u)) ^ ((0u - (((uint32_t)q4 >> 2) & 1u)) ^ ob)) & 0xFu;
         uint32_t bm2 = h2 | (h2 << 4);
         v = _mm512_mask_mov_epi64(v, (__mmask8)bm2, _mm512_shuffle_i64x2(v, v, 0x4E));
 
@@ -505,16 +496,17 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
 
         __m256i v = _mm256_loadu_si256((const __m256i *)(x + c));
 
-        uint64_t bm0 = (uint64_t)(((1u ^ ((uint32_t)q1 & 1u)) * 0x3u) |
-                                  ((1u ^ ((uint32_t)q3 & 1u)) * 0xCu));
+        uint32_t t0 = (1u ^ ((uint32_t)q1 & 1u)) | ((1u ^ ((uint32_t)q3 & 1u)) << 2);
+        uint64_t bm0 = (uint64_t)((t0 | (t0 << 1)) ^ ttsort_optblocker_32);
         __m256i m0 = _mm256_cmpeq_epi64(_mm256_and_si256(_mm256_set1_epi64x((int64_t)bm0), v_bits), v_bits);
         __m256i p0 = _mm256_shuffle_epi32(v, 0x4E);
         __m256i d0 = _mm256_and_si256(_mm256_xor_si256(v, p0), m0);
         CMP_NO_PBLEND(d0);
         v = _mm256_xor_si256(v, d0);
 
-        uint64_t bm1 = (uint64_t)(((((1u ^ ((uint32_t)q2 & 1u)) ^ (((uint32_t)q2 >> 1) & 1u)) * 0x5u) |
-                                   ((1u ^ (((uint32_t)q2 >> 1) & 1u)) * 0xAu)));
+        uint32_t t1 = (1u ^ ((uint32_t)q2 & 1u) ^ (((uint32_t)q2 >> 1) & 1u))
+                    | ((1u ^ (((uint32_t)q2 >> 1) & 1u)) << 1);
+        uint64_t bm1 = (uint64_t)((t1 | (t1 << 2)) ^ ttsort_optblocker_32);
         __m256i m1 = _mm256_cmpeq_epi64(_mm256_and_si256(_mm256_set1_epi64x((int64_t)bm1), v_bits), v_bits);
         __m256i p1 = _mm256_permute4x64_epi64(v, 0x4E);
         __m256i d1 = _mm256_and_si256(_mm256_xor_si256(v, p1), m1);
