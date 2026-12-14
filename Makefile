@@ -132,6 +132,7 @@ bench-all:
 	./bench/bench.sh --all
 
 audit: $(OBJS)
+	python3 scripts/audit_ct_binary.py --self-test
 	python3 scripts/audit_ct_binary.py $(OBJS)
 
 verif: $(OBJS)
