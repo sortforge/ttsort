@@ -503,18 +503,7 @@ static inline __m256i tt32_V_8_reg(__m256i v) {
 TTSORT_NOINLINE static void tt256_permute_32B_inplace(unsigned char *buf, long long M, int logW, int down) {
     long long W = 1LL << logW;
     long long B = M >> logW;
-    if (B == W) {
-        for (long long b = 0; b < W; b++) {
-            for (long long c = b + 1; c < W; c++) {
-                long long i0 = (b << logW) | c;
-                long long i1 = (c << logW) | b;
-                __m256i v0 = LOAD(buf + (i0 << 5));
-                __m256i v1 = LOAD(buf + (i1 << 5));
-                STORE(buf + (i0 << 5), v1);
-                STORE(buf + (i1 << 5), v0);
-            }
-        }
-    } else if (B == (W << logW)) {
+    if (B == (W << logW)) {
         int logW2 = logW << 1;
         for (long long x = 0; x < W; x++) {
             for (long long y = 0; y < W; y++) {
@@ -616,27 +605,6 @@ static void tt32_vmerge_transpose(int32_t *tmp, int32_t *out, long long M, long 
             STORE(out + 3 * M_tot + dr, REV8_I32(r4)); STORE(out + 2 * M_tot + dr, REV8_I32(r5));
             STORE(out + 1 * M_tot + dr, REV8_I32(r6)); STORE(out + 0 * M_tot + dr, REV8_I32(r7));
         }
-        return;
-    }
-    if (M == 16) {
-        for (int i = 0; i < 64; i += 8) {
-            __m256i a = LOAD(tmp + i), b = LOAD(tmp + 64 + i);
-            MINMAX32(a, b);
-            STORE(tmp + i, a); STORE(tmp + 64 + i, b);
-        }
-        tt32_vmerge_transpose(tmp, out, 8, M_tot, rb, down);
-        tt32_vmerge_transpose(tmp + 64, out, 8, M_tot, rb + 8, down);
-        return;
-    }
-    if (M == 32) {
-        for (int i = 0; i < 64; i += 8) {
-            __m256i a0 = LOAD(tmp + i),       a1 = LOAD(tmp + 64 + i);
-            __m256i a2 = LOAD(tmp + 128 + i), a3 = LOAD(tmp + 192 + i);
-            MINMAX32(a0, a2); MINMAX32(a1, a3); MINMAX32(a0, a1); MINMAX32(a2, a3);
-            STORE(tmp + i, a0);       STORE(tmp + 64 + i, a1);
-            STORE(tmp + 128 + i, a2); STORE(tmp + 192 + i, a3);
-        }
-        for (int i = 0; i < 4; i++) tt32_vmerge_transpose(tmp + 64 * i, out, 8, M_tot, rb + 8 * i, down);
         return;
     }
     long long P = M >> 3, p = P * 8;
@@ -1351,27 +1319,6 @@ static void tt64_vmerge_transpose_ip(int64_t *x, long long M, int down) {
         }
         return;
     }
-    if (M == 16) {
-        for (int i = 0; i < 32; i += 4) {
-            __m256i a = LOAD(x + i), b = LOAD(x + 32 + i);
-            MINMAX64(a, b);
-            STORE(x + i, a); STORE(x + 32 + i, b);
-        }
-        tt64_vmerge_transpose_ip(x, 8, down);
-        tt64_vmerge_transpose_ip(x + 32, 8, down);
-        return;
-    }
-    if (M == 32) {
-        for (int i = 0; i < 32; i += 4) {
-            __m256i a0 = LOAD(x + i),      a1 = LOAD(x + 32 + i);
-            __m256i a2 = LOAD(x + 64 + i), a3 = LOAD(x + 96 + i);
-            MINMAX64(a0, a2); MINMAX64(a1, a3); MINMAX64(a0, a1); MINMAX64(a2, a3);
-            STORE(x + i, a0);      STORE(x + 32 + i, a1);
-            STORE(x + 64 + i, a2); STORE(x + 96 + i, a3);
-        }
-        for (int i = 0; i < 4; i++) tt64_vmerge_transpose_ip(x + 32 * i, 8, down);
-        return;
-    }
     long long P = M >> 3, p = P * 4;
     for (long long i = 0; i < p; i += 4) {
         __m256i x0 = LOAD(x + i),         x1 = LOAD(x + p + i);
@@ -1411,27 +1358,6 @@ static void tt64_vmerge_transpose(int64_t *tmp, int64_t *out, long long M, long 
             STORE(out + 1 * M_tot + dr, REV4_I64(x2)); STORE(out + 1 * M_tot + dr - 4, REV4_I64(x6));
             STORE(out + 0 * M_tot + dr, REV4_I64(x3)); STORE(out + 0 * M_tot + dr - 4, REV4_I64(x7));
         }
-        return;
-    }
-    if (M == 16) {
-        for (int i = 0; i < 32; i += 4) {
-            __m256i a = LOAD(tmp + i), b = LOAD(tmp + 32 + i);
-            MINMAX64(a, b);
-            STORE(tmp + i, a); STORE(tmp + 32 + i, b);
-        }
-        tt64_vmerge_transpose(tmp, out, 8, M_tot, rb, down);
-        tt64_vmerge_transpose(tmp + 32, out, 8, M_tot, rb + 8, down);
-        return;
-    }
-    if (M == 32) {
-        for (int i = 0; i < 32; i += 4) {
-            __m256i a0 = LOAD(tmp + i),      a1 = LOAD(tmp + 32 + i);
-            __m256i a2 = LOAD(tmp + 64 + i), a3 = LOAD(tmp + 96 + i);
-            MINMAX64(a0, a2); MINMAX64(a1, a3); MINMAX64(a0, a1); MINMAX64(a2, a3);
-            STORE(tmp + i, a0);      STORE(tmp + 32 + i, a1);
-            STORE(tmp + 64 + i, a2); STORE(tmp + 96 + i, a3);
-        }
-        for (int i = 0; i < 4; i++) tt64_vmerge_transpose(tmp + 32 * i, out, 8, M_tot, rb + 8 * i, down);
         return;
     }
     long long P = M >> 3, p = P * 4;
@@ -1506,26 +1432,11 @@ TTSORT_NOINLINE static void tt64_vpm_finish_buf(int64_t *x, int64_t *tmp, long l
         for (int i = 0; i < 4; i++) tt64_vmerge_transpose(tmp + i * q, x, Q, M, i * Q, down);
         return;
     }
-    if (M >= 64) {
-        long long P = M >> 3, p = P * 4;
-        tt64_r1_3st8(x, x, M);
-        for (int i = 0; i < 8; i++) tt64_vmerge_up(x + p * i, P);
-        tt64_r2_3st8(x, tmp, M);
-        for (int i = 0; i < 8; i++) tt64_vmerge_transpose(tmp + p * i, x, P, M, P * i, down);
-        return;
-    }
-    for (long long k = 0; k < (M >> 1); k++) {
-        __m256i vk = LOAD(x + 4*k), vm = LOAD(x + 4*(M - 1 - k));
-        TT64_R1(vk, vm);
-        STORE(x + 4*k, vk); STORE(x + 4*(M - 1 - k), vm);
-    }
-    tt64_vmerge_up(x, M);
-    for (long long k = 0; k < (M >> 1); k++) {
-        __m256i vk = LOAD(x + 4*k), vm = LOAD(x + 4*(M - 1 - k));
-        TT64_R2(vk, vm);
-        STORE(tmp + 4*k, vk); STORE(tmp + 4*(M - 1 - k), vm);
-    }
-    tt64_vmerge_transpose(tmp, x, M, M, 0, down);
+    long long P = M >> 3, p = P * 4;
+    tt64_r1_3st8(x, x, M);
+    for (int i = 0; i < 8; i++) tt64_vmerge_up(x + p * i, P);
+    tt64_r2_3st8(x, tmp, M);
+    for (int i = 0; i < 8; i++) tt64_vmerge_transpose(tmp + p * i, x, P, M, P * i, down);
 }
 
 #ifdef TTSORT_NO_MALLOC
@@ -1544,25 +1455,12 @@ TTSORT_NOINLINE static void tt64_vpm_finish_ip(int64_t *x, long long M, int down
         tt64_r1_2st4(x, x, M); for (int i = 0; i < 4; i++) tt64_vmerge_up(x + i * q, Q);
         tt64_r2_2st4(x, x, M);
         for (int i = 0; i < 4; i++) tt64_vmerge_transpose_ip(x + i * q, Q, down);
-    } else if (M >= 64) {
+    } else {
         long long P = M >> 3, p = P * 4;
         tt64_r1_3st8(x, x, M);
         for (int i = 0; i < 8; i++) tt64_vmerge_up(x + p * i, P);
         tt64_r2_3st8(x, x, M);
         for (int i = 0; i < 8; i++) tt64_vmerge_transpose_ip(x + p * i, P, down);
-    } else {
-        for (long long k = 0; k < (M >> 1); k++) {
-            __m256i vk = LOAD(x + 4*k), vm = LOAD(x + 4*(M - 1 - k));
-            TT64_R1(vk, vm);
-            STORE(x + 4*k, vk); STORE(x + 4*(M - 1 - k), vm);
-        }
-        tt64_vmerge_up(x, M);
-        for (long long k = 0; k < (M >> 1); k++) {
-            __m256i vk = LOAD(x + 4*k), vm = LOAD(x + 4*(M - 1 - k));
-            TT64_R2(vk, vm);
-            STORE(x + 4*k, vk); STORE(x + 4*(M - 1 - k), vm);
-        }
-        tt64_vmerge_transpose_ip(x, M, down);
     }
     tt256_permute_32B_inplace((unsigned char *)x, M, 2, down);
 }

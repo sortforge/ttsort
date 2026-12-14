@@ -344,17 +344,25 @@ static void KV_FN(TAG##_sort_any)(KTY *keys, VTY *vals, long long n) { \
 #define KV_LD256(p)    _mm256_loadu_si256((const __m256i *)(p))
 #define KV_ST256(p, x) _mm256_storeu_si256((__m256i *)(p), (x))
 
-/* Core 1: (i32, u32) */
+#if defined(__GNUC__) || defined(__clang__)
+#define KV_BARRIER_V512(v) __asm__("" : "+v"(v))
+#else
+#define KV_BARRIER_V512(v) ((void)(v))
+#endif
+
+/* Core 1: (i32, u32). Use mask_blend + register barrier so compilers cannot fold loads
+ * into fault-suppressing secret-masked vmovdqu/vmovdqa instructions. */
 KV_AINLINE void KV_FN(kv32_mm)(__m512i *ka, __m512i *va, __m512i *kb, __m512i *vb) {
-    __mmask16 m = _mm512_cmpgt_epi32_mask(*ka, *kb);
-    __m512i nka = _mm512_mask_mov_epi32(*ka, m, *kb), nkb = _mm512_mask_mov_epi32(*kb, m, *ka);
-    __m512i nva = _mm512_mask_mov_epi32(*va, m, *vb), nvb = _mm512_mask_mov_epi32(*vb, m, *va);
-    *ka = nka; *kb = nkb; *va = nva; *vb = nvb;
+    __m512i a_k = *ka, a_v = *va, b_k = *kb, b_v = *vb;
+    KV_BARRIER_V512(a_k); KV_BARRIER_V512(a_v); KV_BARRIER_V512(b_k); KV_BARRIER_V512(b_v);
+    __mmask16 m = _mm512_cmpgt_epi32_mask(a_k, b_k);
+    *ka = _mm512_mask_blend_epi32(m, a_k, b_k); *kb = _mm512_mask_blend_epi32(m, b_k, a_k);
+    *va = _mm512_mask_blend_epi32(m, a_v, b_v); *vb = _mm512_mask_blend_epi32(m, b_v, a_v);
 }
 KV_AINLINE void KV_FN(kv32_lane_step)(__m512i *k, __m512i *v, __m512i pk, __m512i pv, __mmask16 hi) {
     __mmask16 sw = (__mmask16)((_mm512_cmpgt_epi32_mask(*k, pk) & ~hi) | (_mm512_cmpgt_epi32_mask(pk, *k) & hi));
-    *k = _mm512_mask_mov_epi32(*k, sw, pk);
-    *v = _mm512_mask_mov_epi32(*v, sw, pv);
+    *k = _mm512_mask_blend_epi32(sw, *k, pk);
+    *v = _mm512_mask_blend_epi32(sw, *v, pv);
 }
 KV_AINLINE void KV_FN(kv32_v_lane)(__m512i *k, __m512i *v, int down) {
     __mmask16 f = down ? 0xFFFFu : 0x0000u;
@@ -375,20 +383,25 @@ KV_AINLINE void KV_FN(kv32_sort_lane)(__m512i *k, __m512i *v, int down) {
 
 /* Core 2: (i64, u64) */
 KV_AINLINE void KV_FN(kv64_mm)(__m512i *ka, __m512i *va, __m512i *kb, __m512i *vb) {
-    __mmask8 m = _mm512_cmpgt_epi64_mask(*ka, *kb);
-    __m512i nka = _mm512_mask_mov_epi64(*ka, m, *kb), nkb = _mm512_mask_mov_epi64(*kb, m, *ka);
-    __m512i nva = _mm512_mask_mov_epi64(*va, m, *vb), nvb = _mm512_mask_mov_epi64(*vb, m, *va);
-    *ka = nka; *kb = nkb; *va = nva; *vb = nvb;
+    __m512i a_k = *ka, a_v = *va, b_k = *kb, b_v = *vb;
+    KV_BARRIER_V512(a_k); KV_BARRIER_V512(a_v); KV_BARRIER_V512(b_k); KV_BARRIER_V512(b_v);
+    __mmask8 m = _mm512_cmpgt_epi64_mask(a_k, b_k);
+    *ka = _mm512_mask_blend_epi64(m, a_k, b_k); *kb = _mm512_mask_blend_epi64(m, b_k, a_k);
+    *va = _mm512_mask_blend_epi64(m, a_v, b_v); *vb = _mm512_mask_blend_epi64(m, b_v, a_v);
 }
 KV_AINLINE void KV_FN(kv64_vmin)(__m512i *ka, __m512i *va, __m512i kb, __m512i vb) {
-    __mmask8 m = _mm512_cmpgt_epi64_mask(*ka, kb);
-    *ka = _mm512_mask_mov_epi64(*ka, m, kb);
-    *va = _mm512_mask_mov_epi64(*va, m, vb);
+    __m512i a_k = *ka, a_v = *va;
+    KV_BARRIER_V512(a_k); KV_BARRIER_V512(a_v); KV_BARRIER_V512(kb); KV_BARRIER_V512(vb);
+    __mmask8 m = _mm512_cmpgt_epi64_mask(a_k, kb);
+    __m512i rk = _mm512_mask_blend_epi64(m, a_k, kb);
+    __m512i rv = _mm512_mask_blend_epi64(m, a_v, vb);
+    KV_BARRIER_V512(rk); KV_BARRIER_V512(rv);
+    *ka = rk; *va = rv;
 }
 KV_AINLINE void KV_FN(kv64_lane_step)(__m512i *k, __m512i *v, __m512i pk, __m512i pv, __mmask8 hi) {
     __mmask8 sw = (__mmask8)((_mm512_cmpgt_epi64_mask(*k, pk) & ~hi) | (_mm512_cmpgt_epi64_mask(pk, *k) & hi));
-    *k = _mm512_mask_mov_epi64(*k, sw, pk);
-    *v = _mm512_mask_mov_epi64(*v, sw, pv);
+    *k = _mm512_mask_blend_epi64(sw, *k, pk);
+    *v = _mm512_mask_blend_epi64(sw, *v, pv);
 }
 KV_AINLINE void KV_FN(kv64_v_lane)(__m512i *k, __m512i *v, int down) {
     __mmask8 f = down ? 0xFFu : 0x00u;
@@ -406,14 +419,14 @@ KV_AINLINE void KV_FN(kv64_sort_lane)(__m512i *k, __m512i *v, int down) {
 /* Core 3: (i32, u64) */
 KV_AINLINE void KV_FN(kv3264_mm)(__m256i *ka, __m512i *va, __m256i *kb, __m512i *vb) {
     __mmask8 m = _mm256_cmpgt_epi32_mask(*ka, *kb);
-    __m256i nka = _mm256_mask_mov_epi32(*ka, m, *kb), nkb = _mm256_mask_mov_epi32(*kb, m, *ka);
-    __m512i nva = _mm512_mask_mov_epi64(*va, m, *vb), nvb = _mm512_mask_mov_epi64(*vb, m, *va);
+    __m256i nka = _mm256_mask_blend_epi32(m, *ka, *kb), nkb = _mm256_mask_blend_epi32(m, *kb, *ka);
+    __m512i nva = _mm512_mask_blend_epi64(m, *va, *vb), nvb = _mm512_mask_blend_epi64(m, *vb, *va);
     *ka = nka; *kb = nkb; *va = nva; *vb = nvb;
 }
 KV_AINLINE void KV_FN(kv3264_lane_step)(__m256i *k, __m512i *v, __m256i pk, __m512i pv, __mmask8 hi) {
     __mmask8 sw = (__mmask8)((_mm256_cmpgt_epi32_mask(*k, pk) & ~hi) | (_mm256_cmpgt_epi32_mask(pk, *k) & hi));
-    *k = _mm256_mask_mov_epi32(*k, sw, pk);
-    *v = _mm512_mask_mov_epi64(*v, sw, pv);
+    *k = _mm256_mask_blend_epi32(sw, *k, pk);
+    *v = _mm512_mask_blend_epi64(sw, *v, pv);
 }
 KV_AINLINE void KV_FN(kv3264_v_lane)(__m256i *k, __m512i *v, int down) {
     __mmask8 f = down ? 0xFFu : 0x00u;
@@ -2028,6 +2041,7 @@ void KV_FN(argsort_f64)(const double *keys, long long n, uint64_t *out_idx,
 #undef KV_FN
 #undef KV_AINLINE
 #undef KV_NO_PBLEND
+#undef KV_BARRIER_V512
 #undef KV_HIDE_COND
 #undef KV_DEF_SORT_SIMD
 #undef KV_DEF_SORT_CORE
