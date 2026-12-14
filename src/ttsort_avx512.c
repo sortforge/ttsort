@@ -842,73 +842,92 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
     MM(v0,v1); MM(v2,v3); MM(v4,v5); MM(v6,v7); \
 } while (0)
 
-#define TT512_32_VMERGE16_TRANSPOSE_CORE(MM, src, v) do { \
-    for (int tt_i = 0; tt_i < 16; tt_i++) (v)[tt_i] = LOAD512((src) + 16 * tt_i); \
-    for (int tt_i = 0; tt_i < 8; tt_i++) MM((v)[tt_i], (v)[tt_i + 8]); \
-    for (int tt_i = 0; tt_i < 4; tt_i++) { \
-        MM((v)[tt_i], (v)[tt_i + 4]); MM((v)[tt_i + 8], (v)[tt_i + 12]); \
-    } \
-    for (int tt_i = 0; tt_i < 16; tt_i += 4) { \
-        MM((v)[tt_i], (v)[tt_i + 2]); MM((v)[tt_i + 1], (v)[tt_i + 3]); \
-    } \
-    for (int tt_i = 0; tt_i < 16; tt_i += 2) MM((v)[tt_i], (v)[tt_i + 1]); \
-    for (int tt_i = 0; tt_i < 8; tt_i++) { \
-        __m512i tt_a = (v)[2*tt_i], tt_b = (v)[2*tt_i + 1]; \
-        (v)[2*tt_i]     = _mm512_unpacklo_epi32(tt_a, tt_b); \
-        (v)[2*tt_i + 1] = _mm512_unpackhi_epi32(tt_a, tt_b); \
-    } \
-    for (int tt_i = 0; tt_i < 4; tt_i++) { \
-        __m512i tt_a0 = (v)[4*tt_i+0], tt_a1 = (v)[4*tt_i+1]; \
-        __m512i tt_a2 = (v)[4*tt_i+2], tt_a3 = (v)[4*tt_i+3]; \
-        (v)[4*tt_i+0] = _mm512_unpacklo_epi64(tt_a0, tt_a2); \
-        (v)[4*tt_i+1] = _mm512_unpackhi_epi64(tt_a0, tt_a2); \
-        (v)[4*tt_i+2] = _mm512_unpacklo_epi64(tt_a1, tt_a3); \
-        (v)[4*tt_i+3] = _mm512_unpackhi_epi64(tt_a1, tt_a3); \
-    } \
-    for (int tt_i = 0; tt_i < 2; tt_i++) { \
-        for (int tt_j = 0; tt_j < 4; tt_j++) { \
-            __m512i tt_a = (v)[8*tt_i+tt_j], tt_b = (v)[8*tt_i+4+tt_j]; \
-            (v)[8*tt_i+tt_j]   = _mm512_shuffle_i32x4(tt_a, tt_b, 0x88); \
-            (v)[8*tt_i+4+tt_j] = _mm512_shuffle_i32x4(tt_a, tt_b, 0xDD); \
-        } \
-    } \
+#define TT512_UNPK32(a, b) do { \
+    __m512i tt_a = (a), tt_b = (b); \
+    (a) = _mm512_unpacklo_epi32(tt_a, tt_b); \
+    (b) = _mm512_unpackhi_epi32(tt_a, tt_b); \
+} while (0)
+#define TT512_UNPK64(a0, a1, a2, a3) do { \
+    __m512i t0 = (a0), t1 = (a1), t2 = (a2), t3 = (a3); \
+    (a0) = _mm512_unpacklo_epi64(t0, t2); (a1) = _mm512_unpackhi_epi64(t0, t2); \
+    (a2) = _mm512_unpacklo_epi64(t1, t3); (a3) = _mm512_unpackhi_epi64(t1, t3); \
+} while (0)
+#define TT512_SHUF128(a, b) do { \
+    __m512i tt_a = (a), tt_b = (b); \
+    (a) = _mm512_shuffle_i32x4(tt_a, tt_b, 0x88); \
+    (b) = _mm512_shuffle_i32x4(tt_a, tt_b, 0xDD); \
+} while (0)
+
+#define TT512_32_VMERGE16_TRANSPOSE_CORE(MM, src) \
+    __m512i v0  = LOAD512((src) + 0),   v1  = LOAD512((src) + 16);  \
+    __m512i v2  = LOAD512((src) + 32),  v3  = LOAD512((src) + 48);  \
+    __m512i v4  = LOAD512((src) + 64),  v5  = LOAD512((src) + 80);  \
+    __m512i v6  = LOAD512((src) + 96),  v7  = LOAD512((src) + 112); \
+    __m512i v8  = LOAD512((src) + 128), v9  = LOAD512((src) + 144); \
+    __m512i v10 = LOAD512((src) + 160), v11 = LOAD512((src) + 176); \
+    __m512i v12 = LOAD512((src) + 192), v13 = LOAD512((src) + 208); \
+    __m512i v14 = LOAD512((src) + 224), v15 = LOAD512((src) + 240); \
+    MM(v0,v8);  MM(v1,v9);  MM(v2,v10); MM(v3,v11); \
+    MM(v4,v12); MM(v5,v13); MM(v6,v14); MM(v7,v15); \
+    MM(v0,v4);  MM(v8,v12); MM(v1,v5);  MM(v9,v13); \
+    MM(v2,v6);  MM(v10,v14); MM(v3,v7); MM(v11,v15); \
+    MM(v0,v2);  MM(v1,v3);  MM(v4,v6);  MM(v5,v7);  \
+    MM(v8,v10); MM(v9,v11); MM(v12,v14); MM(v13,v15); \
+    MM(v0,v1);  MM(v2,v3);  MM(v4,v5);  MM(v6,v7);  \
+    MM(v8,v9);  MM(v10,v11); MM(v12,v13); MM(v14,v15); \
+    TT512_UNPK32(v0,v1);   TT512_UNPK32(v2,v3);   TT512_UNPK32(v4,v5);   TT512_UNPK32(v6,v7); \
+    TT512_UNPK32(v8,v9);   TT512_UNPK32(v10,v11); TT512_UNPK32(v12,v13); TT512_UNPK32(v14,v15); \
+    TT512_UNPK64(v0,v1,v2,v3);   TT512_UNPK64(v4,v5,v6,v7); \
+    TT512_UNPK64(v8,v9,v10,v11); TT512_UNPK64(v12,v13,v14,v15); \
+    TT512_SHUF128(v0,v4);  TT512_SHUF128(v1,v5);  TT512_SHUF128(v2,v6);  TT512_SHUF128(v3,v7); \
+    TT512_SHUF128(v8,v12); TT512_SHUF128(v9,v13); TT512_SHUF128(v10,v14); TT512_SHUF128(v11,v15)
+
+#define TT512_ST_IP_UP(x, j, a, b) do { \
+    STORE512((x) + 16 * (j),       _mm512_shuffle_i32x4((a), (b), 0x88)); \
+    STORE512((x) + 16 * (8 + (j)), _mm512_shuffle_i32x4((a), (b), 0xDD)); \
+} while (0)
+#define TT512_ST_IP_DN(x, j, a, b) do { \
+    STORE512((x) + 16 * (j),       tt512_rev16_i32(_mm512_shuffle_i32x4((a), (b), 0x88))); \
+    STORE512((x) + 16 * (8 + (j)), tt512_rev16_i32(_mm512_shuffle_i32x4((a), (b), 0xDD))); \
+} while (0)
+#define TT512_ST_OUT_UP(out, M_tot, rb, j, a, b) do { \
+    STORE512((out) + (j) * (M_tot) + (rb),       _mm512_shuffle_i32x4((a), (b), 0x88)); \
+    STORE512((out) + (8 + (j)) * (M_tot) + (rb), _mm512_shuffle_i32x4((a), (b), 0xDD)); \
+} while (0)
+#define TT512_ST_OUT_DN(out, M_tot, dr, j, a, b) do { \
+    STORE512((out) + (15 - (j)) * (M_tot) + (dr), tt512_rev16_i32(_mm512_shuffle_i32x4((a), (b), 0x88))); \
+    STORE512((out) + (7 - (j)) * (M_tot) + (dr),  tt512_rev16_i32(_mm512_shuffle_i32x4((a), (b), 0xDD))); \
 } while (0)
 
 #define DEF_TT512_32_VPM(PFX, TY, MM) \
 TTSORT_NOINLINE static void PFX##_vmerge16_transpose_ip(TY *x, int down) { \
-    __m512i v[16]; \
-    TT512_32_VMERGE16_TRANSPOSE_CORE(MM, x, v); \
+    TT512_32_VMERGE16_TRANSPOSE_CORE(MM, x); \
     if (!down) { \
-        for (int j = 0; j < 8; j++) { \
-            __m512i a = v[j], b = v[8 + j]; \
-            STORE512(x + 16 * j,       _mm512_shuffle_i32x4(a, b, 0x88)); \
-            STORE512(x + 16 * (8 + j), _mm512_shuffle_i32x4(a, b, 0xDD)); \
-        } \
+        TT512_ST_IP_UP(x, 0, v0, v8);  TT512_ST_IP_UP(x, 1, v1, v9);  \
+        TT512_ST_IP_UP(x, 2, v2, v10); TT512_ST_IP_UP(x, 3, v3, v11); \
+        TT512_ST_IP_UP(x, 4, v4, v12); TT512_ST_IP_UP(x, 5, v5, v13); \
+        TT512_ST_IP_UP(x, 6, v6, v14); TT512_ST_IP_UP(x, 7, v7, v15); \
     } else { \
-        for (int j = 0; j < 8; j++) { \
-            __m512i a = v[j], b = v[8 + j]; \
-            STORE512(x + 16 * j,       tt512_rev16_i32(_mm512_shuffle_i32x4(a, b, 0x88))); \
-            STORE512(x + 16 * (8 + j), tt512_rev16_i32(_mm512_shuffle_i32x4(a, b, 0xDD))); \
-        } \
+        TT512_ST_IP_DN(x, 0, v0, v8);  TT512_ST_IP_DN(x, 1, v1, v9);  \
+        TT512_ST_IP_DN(x, 2, v2, v10); TT512_ST_IP_DN(x, 3, v3, v11); \
+        TT512_ST_IP_DN(x, 4, v4, v12); TT512_ST_IP_DN(x, 5, v5, v13); \
+        TT512_ST_IP_DN(x, 6, v6, v14); TT512_ST_IP_DN(x, 7, v7, v15); \
     } \
 } \
 TTSORT_NOINLINE static void PFX##_vmerge16_transpose_out(const TY *src, TY *out, \
                                                          long long M_tot, long long rb, int down) { \
-    __m512i v[16]; \
-    TT512_32_VMERGE16_TRANSPOSE_CORE(MM, src, v); \
+    TT512_32_VMERGE16_TRANSPOSE_CORE(MM, src); \
     if (!down) { \
-        for (int j = 0; j < 8; j++) { \
-            __m512i a = v[j], b = v[8 + j]; \
-            STORE512(out + j * M_tot + rb,       _mm512_shuffle_i32x4(a, b, 0x88)); \
-            STORE512(out + (8 + j) * M_tot + rb, _mm512_shuffle_i32x4(a, b, 0xDD)); \
-        } \
+        TT512_ST_OUT_UP(out, M_tot, rb, 0, v0, v8);  TT512_ST_OUT_UP(out, M_tot, rb, 1, v1, v9);  \
+        TT512_ST_OUT_UP(out, M_tot, rb, 2, v2, v10); TT512_ST_OUT_UP(out, M_tot, rb, 3, v3, v11); \
+        TT512_ST_OUT_UP(out, M_tot, rb, 4, v4, v12); TT512_ST_OUT_UP(out, M_tot, rb, 5, v5, v13); \
+        TT512_ST_OUT_UP(out, M_tot, rb, 6, v6, v14); TT512_ST_OUT_UP(out, M_tot, rb, 7, v7, v15); \
     } else { \
         long long dr = M_tot - 16 - rb; \
-        for (int j = 0; j < 8; j++) { \
-            __m512i a = v[j], b = v[8 + j]; \
-            STORE512(out + (15 - j) * M_tot + dr, tt512_rev16_i32(_mm512_shuffle_i32x4(a, b, 0x88))); \
-            STORE512(out + (7 - j) * M_tot + dr,  tt512_rev16_i32(_mm512_shuffle_i32x4(a, b, 0xDD))); \
-        } \
+        TT512_ST_OUT_DN(out, M_tot, dr, 0, v0, v8);  TT512_ST_OUT_DN(out, M_tot, dr, 1, v1, v9);  \
+        TT512_ST_OUT_DN(out, M_tot, dr, 2, v2, v10); TT512_ST_OUT_DN(out, M_tot, dr, 3, v3, v11); \
+        TT512_ST_OUT_DN(out, M_tot, dr, 4, v4, v12); TT512_ST_OUT_DN(out, M_tot, dr, 5, v5, v13); \
+        TT512_ST_OUT_DN(out, M_tot, dr, 6, v6, v14); TT512_ST_OUT_DN(out, M_tot, dr, 7, v7, v15); \
     } \
 } \
 static void PFX##_vmerge_transpose_out(TY *tmp, TY *out, long long M, \
@@ -1183,6 +1202,13 @@ DEF_TT512_32_VPM(tt512_32,  int32_t,  MINMAX32_512)
 #undef DEF_TT512_32_VPM
 #undef TT512_32_VMERGE16_TRANSPOSE_CORE
 #undef TT512_32_VMERGE8_MM
+#undef TT512_UNPK32
+#undef TT512_UNPK64
+#undef TT512_SHUF128
+#undef TT512_ST_IP_UP
+#undef TT512_ST_IP_DN
+#undef TT512_ST_OUT_UP
+#undef TT512_ST_OUT_DN
 
 #if TTSORT_MAX_STACK_BYTES >= 4096
 TTSORT_NOINLINE static void tt512_32_vpm_leaf_small(int32_t *x, long long n, int down) {
