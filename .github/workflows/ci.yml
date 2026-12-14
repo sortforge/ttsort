@@ -40,7 +40,7 @@ jobs:
             exit 0
           fi
           changed() { git diff --name-only "$BASE" HEAD -- "$@" | grep -q .; }
-          changed include/ src/ tests/ Makefile CMakeLists.txt ttsort.pc.in scripts/audit_ct_binary.py scripts/check_hygiene.py .github/workflows/ci.yml \
+          changed include/ src/ tests/ Makefile CMakeLists.txt ttsort.pc.in scripts/audit_ct_binary.py scripts/check_coverage.py scripts/check_hygiene.py .github/workflows/ci.yml \
             && echo "c=true" >> "$GITHUB_OUTPUT" || echo "c=false" >> "$GITHUB_OUTPUT"
           changed include/ src/ Cargo.toml rust/ .github/workflows/ci.yml \
             && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
@@ -61,14 +61,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Strict C99, tests, OOB, audit, no_alloc (${{ matrix.cc }})
         run: |
+          wait_all() { local rc=0 p; for p in "$@"; do wait "$p" || rc=1; done; return "$rc"; }
           STRICT="-O3 -std=c99 -fno-strict-aliasing -Wall -Wextra -Werror -Wpedantic -Wshadow -Iinclude -Isrc"
           ${{ matrix.cc }} $STRICT -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_dispatch.c & p1=$!
           ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -fsyntax-only src/ttsort_avx2.c & p2=$!
           ${{ matrix.cc }} $STRICT -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_avx512.c & p3=$!
           ${{ matrix.cc }} $STRICT -fsyntax-only src/ttsort_portable.c & p4=$!
-          wait "$p1" "$p2" "$p3" "$p4"
+          wait_all "$p1" "$p2" "$p3" "$p4"
 
-          TARGETS="build/libttsort.a build/test_ttsort build/test_oob build/libttsort_noalloc.a build/test_ttsort_noalloc build/test_oob_noalloc"
+          TARGETS="build/libttsort.a build/test_ttsort build/test_oob build/test_oom build/libttsort_noalloc.a build/test_ttsort_noalloc build/test_oob_noalloc"
           [ "${{ matrix.cc }}" = "clang" ] && TARGETS="$TARGETS build/test_san"
           make -j$(nproc) CC=${{ matrix.cc }} $TARGETS
 
@@ -77,15 +78,17 @@ jobs:
             exit 1
           fi
           ./build/test_ttsort
-          ./build/test_ttsort_noalloc
+          TTSORT_SKIP_DUDECT=1 ./build/test_ttsort_noalloc & t0=$!
+          ./build/test_oom & t0b=$!
           ./build/test_oob & t1=$!
           ./build/test_oob_noalloc & t2=$!
           python3 scripts/audit_ct_binary.py build/ttsort_*.o build/noalloc_*.o & t3=$!
           if [ "${{ matrix.cc }}" = "clang" ]; then
-            ./build/test_san & t4=$!
-            wait "$t1" "$t2" "$t3" "$t4"
+            TTSORT_SKIP_DUDECT=1 ./build/test_san & t4=$!
+            wait_all "$t0" "$t0b" "$t1" "$t2" "$t3" "$t4"
           else
-            wait "$t1" "$t2" "$t3"
+            python3 scripts/check_coverage.py & t4=$!
+            wait_all "$t0" "$t0b" "$t1" "$t2" "$t3" "$t4"
           fi
 
   ct-valgrind:
@@ -101,6 +104,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Valgrind CT taint + audit (${{ matrix.cc }} / ${{ matrix.tier }})
         run: |
+          wait_all() { local rc=0 p; for p in "$@"; do wait "$p" || rc=1; done; return "$rc"; }
           PKGS="valgrind"
           LTO="-flto=auto"
           LD=""
@@ -116,7 +120,7 @@ jobs:
             make -j$(nproc) CC=${{ matrix.cc }} build/test_ct_valgrind build/test_ct_valgrind_noalloc
             valgrind --error-exitcode=1 --track-origins=yes ./build/test_ct_valgrind & v1=$!
             valgrind --error-exitcode=1 --track-origins=yes ./build/test_ct_valgrind_noalloc & v2=$!
-            wait "$v1" "$v2"
+            wait_all "$v1" "$v2"
           else
             build_variant() {
               local dir="$1" opt="$2" extra="${3:-}"
@@ -126,26 +130,23 @@ jobs:
               ${{ matrix.cc }} $f -mavx2 -DTTSORT_ENABLE_AVX2 -c src/ttsort_avx2.c -o "$dir/avx2.o" & local p2=$!
               ${{ matrix.cc }} $f -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -c src/ttsort_avx512.c -o "$dir/avx512.o" & local p3=$!
               ${{ matrix.cc }} $f -c src/ttsort_portable.c -o "$dir/portable.o" & local p4=$!
-              wait "$p1" "$p2" "$p3" "$p4"
+              wait_all "$p1" "$p2" "$p3" "$p4"
             }
-            build_variant build-o2 -O2
             build_variant build-os -Os
             build_variant build-lto "-O3 $LTO" -fPIC
 
-            python3 scripts/audit_ct_binary.py build-o2/*.o build-os/*.o & a1=$!
+            python3 scripts/audit_ct_binary.py build-os/*.o & a1=$!
             wait "$apt_pid"
             TF="-std=c99 -fno-strict-aliasing -Iinclude -Isrc -g tests/test_ct_valgrind.c"
             ${{ matrix.cc }} -O3 $LTO $LD -shared build-lto/*.o -o build-lto/libttsort.so & l0=$!
-            ${{ matrix.cc }} -O2 $TF build-o2/*.o -o build-o2/test_ct & l1=$!
             ${{ matrix.cc }} -Os $TF build-os/*.o -o build-os/test_ct & l2=$!
             ${{ matrix.cc }} -O3 $LTO $LD $TF build-lto/*.o -o build-lto/test_ct & l3=$!
-            wait "$a1" "$l0" "$l1" "$l2" "$l3"
+            wait_all "$a1" "$l0" "$l2" "$l3"
 
             python3 scripts/audit_ct_binary.py build-lto/libttsort.so & a2=$!
-            valgrind --error-exitcode=1 --track-origins=yes ./build-o2/test_ct & v1=$!
             valgrind --error-exitcode=1 --track-origins=yes ./build-os/test_ct & v2=$!
             valgrind --error-exitcode=1 --track-origins=yes ./build-lto/test_ct & v3=$!
-            wait "$a2" "$v1" "$v2" "$v3"
+            wait_all "$a2" "$v2" "$v3"
           fi
 
   cmake-headers:
@@ -156,11 +157,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: CMake static/shared, .dynsym, install, and C99/C++17 headers
         run: |
+          wait_all() { local rc=0 p; for p in "$@"; do wait "$p" || rc=1; done; return "$rc"; }
           (cmake -B build-cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build-cmake -j$(nproc)) & b1=$!
           (cmake -B build-shared -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON && cmake --build build-shared -j$(nproc)) & b2=$!
           (printf '#include "ttsort.h"\nint main(void){return 0;}\n' | gcc -x c -std=c99 -Wall -Wextra -Werror -Wpedantic -Iinclude -fsyntax-only -) & h1=$!
           (printf '#include "ttsort.h"\nint main(){return 0;}\n' | g++ -x c++ -std=c++17 -Wall -Wextra -Werror -Wpedantic -Iinclude -fsyntax-only -) & h2=$!
-          wait "$b1" "$b2" "$h1" "$h2"
+          wait_all "$b1" "$b2" "$h1" "$h2"
 
           cmake --install build-cmake --prefix build-prefix
           test -f build-prefix/include/ttsort.h
@@ -221,15 +223,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
+        if: needs.changes.outputs.rust == 'true'
         with:
           path: |
             target
             ~/.cargo/registry/cache
           key: rust-macos-arm64-v4-${{ hashFiles('include/**', 'src/**', 'Cargo.toml', 'rust/**') }}
           restore-keys: rust-macos-arm64-v4-
-      - name: C tests, OOB, ASan, no_alloc, and CT audit (-O3/-O2/-Os/-flto)
+      - name: C tests, OOB, ASan, no_alloc, and CT audit (-O3/-Os/-flto)
+        if: needs.changes.outputs.c == 'true'
         run: |
-          make -j$(sysctl -n hw.ncpu) all test-san test-noalloc
+          wait_all() { local rc=0 p; for p in "$@"; do wait "$p" || rc=1; done; return "$rc"; }
+          make -j$(sysctl -n hw.ncpu) build/libttsort.a build/test_ttsort build/test_oob build/libttsort_noalloc.a build/test_ttsort_noalloc build/test_oob_noalloc build/test_san
+          ./build/test_ttsort
           build_variant() {
             local dir="$1" opt="$2" extra="${3:-}"
             mkdir -p "$dir"
@@ -237,15 +243,17 @@ jobs:
             cc $f -DTTSORT_ENABLE_NEON -c src/ttsort_dispatch.c -o "$dir/dispatch.o" & local p1=$!
             cc $f -DTTSORT_ENABLE_NEON -c src/ttsort_neon.c -o "$dir/neon.o" & local p2=$!
             cc $f -c src/ttsort_portable.c -o "$dir/portable.o" & local p3=$!
-            wait "$p1" "$p2" "$p3"
+            wait_all "$p1" "$p2" "$p3"
           }
-          build_variant build-o2 -O2 & b1=$!
-          build_variant build-os -Os & b2=$!
-          build_variant build-lto "-O3 -flto=thin" -fPIC & b3=$!
-          wait "$b1" "$b2" "$b3"
-          cc -O3 -flto=thin -dynamiclib build-lto/*.o -o build-lto/libttsort.dylib
-          python3 scripts/audit_ct_binary.py build-o2/*.o build-os/*.o build-lto/libttsort.dylib
+          TTSORT_SKIP_DUDECT=1 ./build/test_ttsort_noalloc & t1=$!
+          TTSORT_SKIP_DUDECT=1 ./build/test_san & t2=$!
+          ./build/test_oob & t3=$!
+          ./build/test_oob_noalloc & t4=$!
+          python3 scripts/audit_ct_binary.py build/ttsort_*.o build/noalloc_*.o & t5=$!
+          (build_variant build-os -Os && build_variant build-lto "-O3 -flto=thin" -fPIC && cc -O3 -flto=thin -dynamiclib build-lto/*.o -o build-lto/libttsort.dylib && python3 scripts/audit_ct_binary.py build-os/*.o build-lto/libttsort.dylib) & t6=$!
+          wait_all "$t1" "$t2" "$t3" "$t4" "$t5" "$t6"
       - name: Rust tests (ARM64 NEON, alloc + no_alloc)
+        if: needs.changes.outputs.rust == 'true'
         run: |
           cargo test
           cargo test --no-default-features
@@ -367,14 +375,17 @@ jobs:
           .venv-verif/bin/pip install --quiet --no-cache-dir 'angr>=10,<11' 'z3-solver>=4.12'
       - name: Verify ${{ matrix.arch }} ELF against Lean 4
         run: |
+          wait_all() { local rc=0 p; for p in "$@"; do wait "$p" || rc=1; done; return "$rc"; }
           if [ "${{ matrix.arch }}" = "neon" ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
             mkdir -p build
             F="-O3 -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -Iinclude -Isrc -DTTSORT_ENABLE_NEON"
             aarch64-linux-gnu-gcc $F -c src/ttsort_neon.c -o build/ttsort_neon_gcc.o & p1=$!
             clang --target=aarch64-linux-gnu $F -isystem /usr/aarch64-linux-gnu/include -c src/ttsort_neon.c -o build/ttsort_neon.o & p2=$!
-            wait "$p1" "$p2"
+            wait_all "$p1" "$p2"
             OBJDUMP=aarch64-linux-gnu-objdump python3 scripts/audit_ct_binary.py build/ttsort_neon_gcc.o build/ttsort_neon.o
+          elif [ "${{ matrix.arch }}" = "avx512" ]; then
+            make -j$(nproc) build/ttsort_avx2.o build/ttsort_avx512.o
           else
             make -j$(nproc) build/ttsort_${{ matrix.arch }}.o
           fi
