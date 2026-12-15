@@ -139,6 +139,7 @@ static const struct ttsort_vtable vt_sse42 = MAKE_VTABLE_FULL("sse42", sse42);
 #endif
 #ifdef TTSORT_ENABLE_AVX2
 static const struct ttsort_vtable vt_avx2 = MAKE_VTABLE_FULL("avx2", avx2);
+static const struct ttsort_vtable vt_avx2_amd = MAKE_VTABLE("avx2", avx2, avx2_amd, avx2, avx2, avx2, avx2, avx2, avx2, avx2);
 #endif
 #ifdef TTSORT_ENABLE_AVX512
 static const struct ttsort_vtable vt_avx512 = MAKE_VTABLE_FULL("avx512", avx512);
@@ -222,6 +223,12 @@ static inline uint64_t ttsort_x86_xgetbv0(void) {
 }
 #endif
 #endif
+#ifdef TTSORT_ENABLE_AVX2
+/* Leaf-0 vendor string "AuthenticAMD": ebx="Auth", edx="enti", ecx="cAMD". */
+static inline int ttsort_x86_is_amd(uint32_t ebx, uint32_t ecx, uint32_t edx) {
+    return (((ebx ^ 0x68747541u) | (edx ^ 0x69746e65u) | (ecx ^ 0x444d4163u)) == 0u);
+}
+#endif
 #endif
 
 static const struct ttsort_vtable *ttsort_detect(void) {
@@ -231,6 +238,9 @@ static const struct ttsort_vtable *ttsort_detect(void) {
     uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
     ttsort_x86_cpuid(0u, 0u, &eax, &ebx, &ecx, &edx);
     uint32_t max_leaf = eax;
+#ifdef TTSORT_ENABLE_AVX2
+    int is_amd = ttsort_x86_is_amd(ebx, ecx, edx);
+#endif
     if (max_leaf >= 1u) {
         ttsort_x86_cpuid(1u, 0u, &eax, &ebx, &ecx, &edx);
 #ifdef TTSORT_ENABLE_SSE42
@@ -247,7 +257,7 @@ static const struct ttsort_vtable *ttsort_detect(void) {
             if (((xcr0 & 0xE6ULL) == 0xE6ULL) && ((ebx & avx512_bits) == avx512_bits)) return &vt_avx512;
 #endif
 #ifdef TTSORT_ENABLE_AVX2
-            if (((xcr0 & 0x6ULL) == 0x6ULL) && (ebx & (1u << 5))) return &vt_avx2;
+            if (((xcr0 & 0x6ULL) == 0x6ULL) && (ebx & (1u << 5))) return is_amd ? &vt_avx2_amd : &vt_avx2;
 #endif
         }
 #endif

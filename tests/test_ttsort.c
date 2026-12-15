@@ -1791,6 +1791,44 @@ static void check_all_backends_direct(void) {
         free(a32); free(a64);
     }
 #endif
+#ifdef TTSORT_ENABLE_AVX2
+    if (strcmp(ttsort_backend_name(), "avx2") == 0 || strcmp(ttsort_backend_name(), "avx512") == 0) {
+        /* Exercise both Intel (XOR) and AMD (vblendvpd) AVX2 int64 engines on every AVX2 host. */
+        const long long ns[] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65,
+                                 96, 100, 128, 135, 192, 200, 256, 260, 263, 300, 512, 761, 775,
+                                 1024, 2048, 4096, 8192, 16384 };
+        for (size_t si = 0; si < sizeof(ns) / sizeof(ns[0]); si++) {
+            long long n = ns[si];
+            size_t cnt = (size_t)(n > 0 ? n : 1);
+            int64_t *a = (int64_t *)malloc(cnt * sizeof *a);
+            int64_t *b = (int64_t *)malloc(cnt * sizeof *b);
+            uint64_t *ua = (uint64_t *)malloc(cnt * sizeof *ua);
+            uint64_t *ub = (uint64_t *)malloc(cnt * sizeof *ub);
+            double *fa = (double *)malloc(cnt * sizeof *fa);
+            double *fb = (double *)malloc(cnt * sizeof *fb);
+            if (!a || !b || !ua || !ub || !fa || !fb) fail("avx2 i64 pair oom", n);
+            for (long long i = 0; i < n; i++) {
+                uint64_t r = xorshift64();
+                a[i] = b[i] = (int64_t)r;
+                ua[i] = ub[i] = r;
+                fa[i] = fb[i] = (double)(int64_t)r * 1e-6;
+            }
+            ttsort_avx2_int64(a, n); ttsort_avx2_amd_int64(b, n);
+            if (n > 0 && memcmp(a, b, (size_t)n * sizeof *a) != 0) fail("avx2 vs amd int64", n);
+            ttsort_avx2_int64_down(a, n); ttsort_avx2_amd_int64_down(b, n);
+            if (n > 0 && memcmp(a, b, (size_t)n * sizeof *a) != 0) fail("avx2 vs amd int64_down", n);
+            ttsort_avx2_uint64(ua, n); ttsort_avx2_amd_uint64(ub, n);
+            if (n > 0 && memcmp(ua, ub, (size_t)n * sizeof *ua) != 0) fail("avx2 vs amd uint64", n);
+            ttsort_avx2_uint64_down(ua, n); ttsort_avx2_amd_uint64_down(ub, n);
+            if (n > 0 && memcmp(ua, ub, (size_t)n * sizeof *ua) != 0) fail("avx2 vs amd uint64_down", n);
+            ttsort_avx2_float64(fa, n); ttsort_avx2_amd_float64(fb, n);
+            if (n > 0 && memcmp(fa, fb, (size_t)n * sizeof *fa) != 0) fail("avx2 vs amd float64", n);
+            ttsort_avx2_float64_down(fa, n); ttsort_avx2_amd_float64_down(fb, n);
+            if (n > 0 && memcmp(fa, fb, (size_t)n * sizeof *fa) != 0) fail("avx2 vs amd float64_down", n);
+            free(a); free(b); free(ua); free(ub); free(fa); free(fb);
+        }
+    }
+#endif
 }
 #undef CHECK_BACKEND_SUITE
 #endif

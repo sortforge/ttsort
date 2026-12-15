@@ -522,6 +522,12 @@ TTSORT_DECL_BACKEND(sse42);
 #endif
 #ifdef TTSORT_ENABLE_AVX2
 TTSORT_DECL_BACKEND(avx2);
+TTSORT_INTERNAL void ttsort_avx2_amd_int64(int64_t *x, long long n);
+TTSORT_INTERNAL void ttsort_avx2_amd_int64_down(int64_t *x, long long n);
+TTSORT_INTERNAL void ttsort_avx2_amd_uint64(uint64_t *x, long long n);
+TTSORT_INTERNAL void ttsort_avx2_amd_uint64_down(uint64_t *x, long long n);
+TTSORT_INTERNAL void ttsort_avx2_amd_float64(double *x, long long n);
+TTSORT_INTERNAL void ttsort_avx2_amd_float64_down(double *x, long long n);
 #endif
 #ifdef TTSORT_ENABLE_AVX512
 TTSORT_DECL_BACKEND(avx512);
