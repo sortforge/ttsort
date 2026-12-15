@@ -535,6 +535,7 @@ TTSORT_DECL_PK32(sve);
 TTSORT_DECL_S16(sve);
 TTSORT_DECL_SEL(sve);
 TTSORT_INTERNAL int ttsort_sve_is_pow2_vl(void);
+TTSORT_INTERNAL int ttsort_sve_vl_words(void);
 #endif
 #ifdef TTSORT_ENABLE_RVV
 TTSORT_DECL_CORE(rvv);

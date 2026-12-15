@@ -6,6 +6,18 @@
 #ifndef TTSORT_SHARED
 #include "ttsort_internal.h"
 #endif
+#if defined(__aarch64__) && defined(__linux__) && defined(TTSORT_ENABLE_SVE)
+#include <sys/prctl.h>
+#ifndef PR_SVE_SET_VL
+#define PR_SVE_SET_VL 50
+#endif
+#ifndef PR_SVE_GET_VL
+#define PR_SVE_GET_VL 51
+#endif
+#ifndef PR_SVE_VL_LEN_MASK
+#define PR_SVE_VL_LEN_MASK 0xffff
+#endif
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -1719,6 +1731,40 @@ static void check_large_thresholds(void) {
 
 static void check_all_backends_direct(void) {
     CHECK_BACKEND_SUITE(portable);
+#if defined(__aarch64__) && defined(__linux__) && defined(TTSORT_ENABLE_SVE)
+    /* Same-process per-thread SVE VL transition test (128b <-> 256b <-> non-pow2 384b). */
+    {
+        int orig_vl = prctl(PR_SVE_GET_VL, 0, 0, 0, 0);
+        if (orig_vl > 0) {
+            const int vls[] = { 16, 32, 48, 16 };
+            for (size_t vi = 0; vi < sizeof(vls) / sizeof(vls[0]); vi++) {
+                int set = prctl(PR_SVE_SET_VL, vls[vi], 0, 0, 0);
+                if (set < 0) continue;
+                int cur = set & PR_SVE_VL_LEN_MASK;
+                int is_pow2 = (cur >= 16) && ((cur & (cur - 1)) == 0);
+                const char *bn = ttsort_backend_name();
+                if (!is_pow2 && strcmp(bn, "sve") == 0) fail("sve non-pow2 VL leaked sve", cur);
+                int32_t s32[130];
+                int64_t s64[130], top64[8];
+                for (int i = 0; i < 130; i++) {
+                    s32[i] = (int32_t)(130 - i * 3);
+                    s64[i] = (int64_t)(130 - i * 5);
+                }
+                ttsort_int32(s32, 130);
+                ttsort_int64(s64, 130);
+                ttsort_int64_topk(s64, 130, 8, top64);
+                int64_t med64 = ttsort_int64_select(s64, 130, 64);
+                for (int i = 1; i < 130; i++) {
+                    if (s32[i - 1] > s32[i] || s64[i - 1] > s64[i]) fail("sve VL transition sort", cur);
+                }
+                if (med64 != s64[64] || memcmp(top64, s64, sizeof top64) != 0) {
+                    fail("sve VL transition topk/select", cur);
+                }
+            }
+            (void)prctl(PR_SVE_SET_VL, orig_vl & PR_SVE_VL_LEN_MASK, 0, 0, 0);
+        }
+    }
+#endif
 #if defined(TTSORT_ENABLE_AVX2) && defined(TTSORT_ENABLE_AVX512)
     if (strcmp(ttsort_backend_name(), "avx512") == 0) {
         CHECK_BACKEND_SUITE(avx2);

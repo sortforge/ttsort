@@ -90,6 +90,67 @@ TTSORT_NOINLINE static void S16_FN(s16_v_pow2_scalar)(int16_t *x, long long n, i
 
 /* Backend-specific SIMD vector primitives and in-register bitonic networks. */
 
+#if S16_BACKEND == 3 || S16_BACKEND == 2
+#if defined(__AVX2__)
+S16_AINLINE __m256i S16_FN(s16_swap1_256)(__m256i v) {
+    return _mm256_shufflelo_epi16(_mm256_shufflehi_epi16(v, 0xB1), 0xB1);
+}
+
+/* 16-lane AVX2 bitonic merge (4 stages: d = 8, 4, 2, 1), zero vpblendvb. */
+S16_AINLINE void S16_FN(s16_v_lane_256)(__m256i *v, int down) {
+    __m256i x = *v;
+    int dn = down;
+    S16_HIDE_COND(dn);
+    if (!dn) {
+        __m256i p = _mm256_permute2x128_si256(x, x, 0x01);
+        x = _mm256_blend_epi32(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0xF0);
+        p = _mm256_shuffle_epi32(x, 0x4E);
+        x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0xF0);
+        p = _mm256_shuffle_epi32(x, 0xB1);
+        x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0xCC);
+        p = S16_FN(s16_swap1_256)(x);
+        x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0xAA);
+    } else {
+        __m256i p = _mm256_permute2x128_si256(x, x, 0x01);
+        x = _mm256_blend_epi32(_mm256_max_epi16(x, p), _mm256_min_epi16(x, p), 0xF0);
+        p = _mm256_shuffle_epi32(x, 0x4E);
+        x = _mm256_blend_epi16(_mm256_max_epi16(x, p), _mm256_min_epi16(x, p), 0xF0);
+        p = _mm256_shuffle_epi32(x, 0xB1);
+        x = _mm256_blend_epi16(_mm256_max_epi16(x, p), _mm256_min_epi16(x, p), 0xCC);
+        p = S16_FN(s16_swap1_256)(x);
+        x = _mm256_blend_epi16(_mm256_max_epi16(x, p), _mm256_min_epi16(x, p), 0xAA);
+    }
+    *v = x;
+}
+
+/* 16-lane AVX2 bitonic sort (6 pre-merge stages + 4 v_lane stages = 10 stages), zero vpblendvb. */
+S16_AINLINE void S16_FN(s16_sort_lane_256)(__m256i *v, int down) {
+    __m256i x = *v;
+    __m256i p, lo, mx, m, diff;
+    p = S16_FN(s16_swap1_256)(x);
+    x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0x66);
+    p = _mm256_shuffle_epi32(x, 0xB1);
+    x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0x3C);
+    p = S16_FN(s16_swap1_256)(x);
+    x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0x5A);
+    p = _mm256_shuffle_epi32(x, 0x4E);
+    x = _mm256_blend_epi32(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0x3C);
+    p = _mm256_shuffle_epi32(x, 0xB1);
+    x = _mm256_blend_epi32(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0x5A);
+    p = S16_FN(s16_swap1_256)(x);
+    lo = _mm256_min_epi16(x, p);
+    mx = _mm256_max_epi16(x, p);
+    m = _mm256_setr_epi16(0, -1, 0, -1, 0, -1, 0, -1,
+                          -1, 0, -1, 0, -1, 0, -1, 0);
+    diff = _mm256_and_si256(_mm256_xor_si256(lo, mx), m);
+    S16_NO_PBLEND(diff);
+    x = _mm256_xor_si256(lo, diff);
+    *v = x;
+    S16_FN(s16_v_lane_256)(v, down);
+}
+#endif
+#endif
+
 #if S16_BACKEND == 3
 #define S16_LANES 32
 #define S16_VEC   __m512i
@@ -150,68 +211,12 @@ S16_AINLINE void S16_FN(s16_mm)(__m256i *a, __m256i *b) {
     *a = lo;
 }
 
-S16_AINLINE __m256i S16_FN(s16_swap1)(__m256i v) {
-    return _mm256_shufflelo_epi16(_mm256_shufflehi_epi16(v, 0xB1), 0xB1);
-}
-
-/* 16-lane bitonic merge (4 stages: d = 8, 4, 2, 1), zero vpblendvb. */
 S16_AINLINE void S16_FN(s16_v_lane)(__m256i *v, int down) {
-    __m256i x = *v;
-    int dn = down;
-    S16_HIDE_COND(dn);
-    if (!dn) {
-        __m256i p = _mm256_permute2x128_si256(x, x, 0x01);
-        x = _mm256_blend_epi32(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0xF0);
-        p = _mm256_shuffle_epi32(x, 0x4E);
-        x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0xF0);
-        p = _mm256_shuffle_epi32(x, 0xB1);
-        x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0xCC);
-        p = S16_FN(s16_swap1)(x);
-        x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0xAA);
-    } else {
-        __m256i p = _mm256_permute2x128_si256(x, x, 0x01);
-        x = _mm256_blend_epi32(_mm256_max_epi16(x, p), _mm256_min_epi16(x, p), 0xF0);
-        p = _mm256_shuffle_epi32(x, 0x4E);
-        x = _mm256_blend_epi16(_mm256_max_epi16(x, p), _mm256_min_epi16(x, p), 0xF0);
-        p = _mm256_shuffle_epi32(x, 0xB1);
-        x = _mm256_blend_epi16(_mm256_max_epi16(x, p), _mm256_min_epi16(x, p), 0xCC);
-        p = S16_FN(s16_swap1)(x);
-        x = _mm256_blend_epi16(_mm256_max_epi16(x, p), _mm256_min_epi16(x, p), 0xAA);
-    }
-    *v = x;
+    S16_FN(s16_v_lane_256)(v, down);
 }
 
-/* 16-lane bitonic sort (6 pre-merge stages + 4 v_lane stages = 10 stages), zero vpblendvb. */
 S16_AINLINE void S16_FN(s16_sort_lane)(__m256i *v, int down) {
-    __m256i x = *v;
-    __m256i p, lo, mx, m, diff;
-    /* s = 2: d = 1, mask 0x6666 -> vpblendw 0x66 */
-    p = S16_FN(s16_swap1)(x);
-    x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0x66);
-    /* s = 4: d = 2, mask 0x3C3C -> vpblendw 0x3C */
-    p = _mm256_shuffle_epi32(x, 0xB1);
-    x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0x3C);
-    /* s = 4: d = 1, mask 0x5A5A -> vpblendw 0x5A */
-    p = S16_FN(s16_swap1)(x);
-    x = _mm256_blend_epi16(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0x5A);
-    /* s = 8: d = 4, mask 0x0FF0 -> vpblendd 0x3C */
-    p = _mm256_shuffle_epi32(x, 0x4E);
-    x = _mm256_blend_epi32(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0x3C);
-    /* s = 8: d = 2, mask 0x33CC -> vpblendd 0x5A */
-    p = _mm256_shuffle_epi32(x, 0xB1);
-    x = _mm256_blend_epi32(_mm256_min_epi16(x, p), _mm256_max_epi16(x, p), 0x5A);
-    /* s = 8: d = 1, mask 0x55AA (differs across 128-bit halves) -> XOR+AND+NO_PBLEND */
-    p = S16_FN(s16_swap1)(x);
-    lo = _mm256_min_epi16(x, p);
-    mx = _mm256_max_epi16(x, p);
-    m = _mm256_setr_epi16(0, -1, 0, -1, 0, -1, 0, -1,
-                          -1, 0, -1, 0, -1, 0, -1, 0);
-    diff = _mm256_and_si256(_mm256_xor_si256(lo, mx), m);
-    S16_NO_PBLEND(diff);
-    x = _mm256_xor_si256(lo, diff);
-    /* s = 16: d = 8, 4, 2, 1 */
-    *v = x;
-    S16_FN(s16_v_lane)(v, down);
+    S16_FN(s16_sort_lane_256)(v, down);
 }
 
 #elif S16_BACKEND == 4
@@ -554,6 +559,14 @@ TTSORT_NOINLINE static void S16_FN(s16_sort_pow2)(int16_t *x, long long n, int d
     long long W = S16_LANES;
     if (n <= 1) return;
     if (n < W) {
+#if S16_BACKEND == 3 && defined(__AVX2__)
+        if (n == 16) {
+            __m256i v0 = _mm256_loadu_si256((const __m256i *)x);
+            S16_FN(s16_sort_lane_256)(&v0, down);
+            _mm256_storeu_si256((__m256i *)x, v0);
+            return;
+        }
+#endif
         for (long long len = 2; len <= n; len <<= 1) {
             long long bi = 0;
             for (long long b = 0; b < n; b += len, bi++) {
