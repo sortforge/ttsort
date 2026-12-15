@@ -22,6 +22,7 @@ const SOURCES: &[&str] = &[
     "src/ttsort_avx2.c",
     "src/ttsort_avx512.c",
     "src/ttsort_neon.c",
+    "src/ttsort_wasm128.c",
     "src/ttsort_portable.c",
 ];
 
@@ -91,6 +92,7 @@ fn main() {
 
     let enable_x86_simd = arch == "x86_64" && !matches!(target_os.as_str(), "none" | "uefi");
     let enable_neon = arch == "aarch64" && features.split(',').any(|f| f == "neon");
+    let enable_wasm128 = arch == "wasm32" && features.split(',').any(|f| f == "simd128");
 
     for rel in SOURCES {
         println!("cargo:rerun-if-changed={}", root.join(rel).display());
@@ -106,6 +108,10 @@ fn main() {
             .define("TTSORT_ENABLE_AVX512", None);
     } else if enable_neon {
         dispatch.define("TTSORT_ENABLE_NEON", None);
+    } else if enable_wasm128 {
+        dispatch
+            .flag("-msimd128")
+            .define("TTSORT_ENABLE_WASM128", None);
     }
     dispatch.compile("ttsort_dispatch");
 
@@ -116,6 +122,13 @@ fn main() {
         neon.file(root.join("src/ttsort_neon.c"))
             .define("TTSORT_ENABLE_NEON", None);
         neon.compile("ttsort_neon");
+    } else if enable_wasm128 {
+        let mut wasm128 = base_build(&root, is_msvc, no_alloc);
+        wasm128
+            .file(root.join("src/ttsort_wasm128.c"))
+            .flag("-msimd128")
+            .define("TTSORT_ENABLE_WASM128", None);
+        wasm128.compile("ttsort_wasm128");
     }
 
     let mut portable = base_build(&root, is_msvc, no_alloc);

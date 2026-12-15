@@ -23,6 +23,9 @@ ifeq ($(filter x86_64 amd64,$(TARGET_ARCH)),$(TARGET_ARCH))
 else ifeq ($(filter aarch64 arm64,$(TARGET_ARCH)),$(TARGET_ARCH))
   DISP_FLAGS := -DTTSORT_ENABLE_NEON
   MODS       := dispatch neon portable
+else ifeq ($(filter wasm32 wasm32-wasi,$(TARGET_ARCH)),$(TARGET_ARCH))
+  DISP_FLAGS := -msimd128 -DTTSORT_ENABLE_WASM128
+  MODS       := dispatch wasm128 portable
 else
   DISP_FLAGS :=
   MODS       := dispatch portable
@@ -33,6 +36,7 @@ FLAGS_sse42    := -msse4.2 -DTTSORT_ENABLE_SSE42
 FLAGS_avx2     := -mavx2 -DTTSORT_ENABLE_AVX2
 FLAGS_avx512   := -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512
 FLAGS_neon     := -DTTSORT_ENABLE_NEON
+FLAGS_wasm128  := -msimd128 -DTTSORT_ENABLE_WASM128
 FLAGS_portable :=
 
 OBJS         := $(addprefix build/ttsort_,$(addsuffix .o,$(MODS)))

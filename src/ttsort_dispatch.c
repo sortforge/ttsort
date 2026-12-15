@@ -1,4 +1,4 @@
-/* Runtime ISA dispatch across AVX-512, AVX2, SSE4.2, NEON, and portable C99. */
+/* Runtime ISA dispatch across AVX-512, AVX2, SSE4.2, NEON, WASM SIMD128, and portable C99. */
 #include "ttsort_internal.h"
 
 struct ttsort_vtable {
@@ -137,6 +137,9 @@ static const struct ttsort_vtable vt_avx512 = MAKE_VTABLE_FULL("avx512", avx512)
 #ifdef TTSORT_ENABLE_NEON
 static const struct ttsort_vtable vt_neon = MAKE_VTABLE_FULL("neon", neon);
 #endif
+#ifdef TTSORT_ENABLE_WASM128
+static const struct ttsort_vtable vt_wasm128 = MAKE_VTABLE_FULL("wasm128", wasm128);
+#endif
 
 static const struct ttsort_vtable *ttsort_active_vt;
 
@@ -235,6 +238,10 @@ static const struct ttsort_vtable *ttsort_detect(void) {
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #ifdef TTSORT_ENABLE_NEON
     return &vt_neon;
+#endif
+#elif defined(__wasm_simd128__)
+#ifdef TTSORT_ENABLE_WASM128
+    return &vt_wasm128;
 #endif
 #endif
     return &vt_portable;

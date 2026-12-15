@@ -77,6 +77,15 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
     set_source_files_properties(src/ttsort_dispatch.c src/ttsort_neon.c PROPERTIES
         COMPILE_DEFINITIONS "TTSORT_ENABLE_NEON"
     )
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^wasm")
+    option(TTSORT_WASM_SIMD128 "Enable WebAssembly SIMD128 backend" ON)
+    if(TTSORT_WASM_SIMD128)
+        target_sources(ttsort PRIVATE src/ttsort_wasm128.c)
+        set_source_files_properties(src/ttsort_dispatch.c src/ttsort_wasm128.c PROPERTIES
+            COMPILE_DEFINITIONS "TTSORT_ENABLE_WASM128"
+            COMPILE_OPTIONS "-msimd128"
+        )
+    endif()
 endif()
 
 include(GNUInstallDirs)
