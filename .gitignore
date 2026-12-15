@@ -11,3 +11,5 @@ bench/srr/Cargo.lock
 *.so
 *.dylib
 .DS_Store
+zig-out/
+.zig-cache/

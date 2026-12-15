@@ -51,9 +51,12 @@ if(NOT MSVC)
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    target_sources(ttsort PRIVATE src/ttsort_avx2.c src/ttsort_avx512.c)
+    target_sources(ttsort PRIVATE src/ttsort_sse42.c src/ttsort_avx2.c src/ttsort_avx512.c)
     set_source_files_properties(src/ttsort_dispatch.c PROPERTIES
-        COMPILE_DEFINITIONS "TTSORT_ENABLE_AVX2;TTSORT_ENABLE_AVX512"
+        COMPILE_DEFINITIONS "TTSORT_ENABLE_SSE42;TTSORT_ENABLE_AVX2;TTSORT_ENABLE_AVX512"
+    )
+    set_source_files_properties(src/ttsort_sse42.c PROPERTIES
+        COMPILE_DEFINITIONS "TTSORT_ENABLE_SSE42"
     )
     set_source_files_properties(src/ttsort_avx2.c PROPERTIES
         COMPILE_DEFINITIONS "TTSORT_ENABLE_AVX2"
@@ -65,14 +68,47 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
         set_source_files_properties(src/ttsort_avx2.c PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
         set_source_files_properties(src/ttsort_avx512.c PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
     else()
+        set_source_files_properties(src/ttsort_sse42.c PROPERTIES COMPILE_OPTIONS "-msse4.2")
         set_source_files_properties(src/ttsort_avx2.c PROPERTIES COMPILE_OPTIONS "-mavx2")
         set_source_files_properties(src/ttsort_avx512.c PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512vl;-mavx512dq;-mavx512bw")
     endif()
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
     target_sources(ttsort PRIVATE src/ttsort_neon.c)
-    set_source_files_properties(src/ttsort_dispatch.c src/ttsort_neon.c PROPERTIES
+    set_source_files_properties(src/ttsort_neon.c PROPERTIES
         COMPILE_DEFINITIONS "TTSORT_ENABLE_NEON"
     )
+    if(NOT APPLE AND NOT MSVC)
+        target_sources(ttsort PRIVATE src/ttsort_sve.c)
+        set_source_files_properties(src/ttsort_dispatch.c PROPERTIES
+            COMPILE_DEFINITIONS "TTSORT_ENABLE_NEON;TTSORT_ENABLE_SVE"
+        )
+        set_source_files_properties(src/ttsort_sve.c PROPERTIES
+            COMPILE_DEFINITIONS "TTSORT_ENABLE_SVE"
+            COMPILE_OPTIONS "-march=armv8-a+sve"
+        )
+    else()
+        set_source_files_properties(src/ttsort_dispatch.c PROPERTIES
+            COMPILE_DEFINITIONS "TTSORT_ENABLE_NEON"
+        )
+    endif()
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv64$")
+    target_sources(ttsort PRIVATE src/ttsort_rvv.c)
+    set_source_files_properties(src/ttsort_dispatch.c PROPERTIES
+        COMPILE_DEFINITIONS "TTSORT_ENABLE_RVV"
+    )
+    set_source_files_properties(src/ttsort_rvv.c PROPERTIES
+        COMPILE_DEFINITIONS "TTSORT_ENABLE_RVV"
+        COMPILE_OPTIONS "-march=rv64gcv"
+    )
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^wasm")
+    option(TTSORT_WASM_SIMD128 "Enable WebAssembly SIMD128 backend" ON)
+    if(TTSORT_WASM_SIMD128)
+        target_sources(ttsort PRIVATE src/ttsort_wasm128.c)
+        set_source_files_properties(src/ttsort_dispatch.c src/ttsort_wasm128.c PROPERTIES
+            COMPILE_DEFINITIONS "TTSORT_ENABLE_WASM128"
+            COMPILE_OPTIONS "-msimd128"
+        )
+    endif()
 endif()
 
 include(GNUInstallDirs)

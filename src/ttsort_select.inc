@@ -5,8 +5,9 @@
  *   - 4-bit (16-way) bit-sliced 64-element popcnt (8 passes 32b / 16 passes 64b)
  *
  * Required macros before #include:
- *   SEL_PFX     - symbol prefix (avx512, avx2, neon, portable)
- *   SEL_BACKEND - 1 (portable), 2 (avx2), 3 (avx512), 4 (neon)
+ *   SEL_PFX     - symbol prefix (avx512, avx2, neon, sse42, wasm128, sve, rvv, portable)
+ *   SEL_BACKEND - 1 (portable), 2 (avx2), 3 (avx512), 4 (neon), 5 (sse42),
+ *                 6 (wasm128), 7 (sve), 8 (rvv)
  */
 
 #define SEL_CAT2(a, b) a##_##b
@@ -21,20 +22,24 @@
 
 /* Empirical crossover N where 4-bit bit-sliced beats 2-bit accumulator. */
 #if SEL_BACKEND == 3
+#define SEL_HAS_4B 1
 #define SEL_4B_MIN_N_32 262144LL
 #define SEL_4B_MIN_N_64 65536LL
-#elif SEL_BACKEND == 2
+#elif SEL_BACKEND == 2 || SEL_BACKEND == 5
+#define SEL_HAS_4B 1
 #define SEL_4B_MIN_N_32 (1LL << 22)
 #define SEL_4B_MIN_N_64 (1LL << 22)
-#elif SEL_BACKEND == 4
+#elif SEL_BACKEND == 4 || SEL_BACKEND == 6
+#define SEL_HAS_4B 1
 #define SEL_4B_MIN_N_32 65536LL
 #define SEL_4B_MIN_N_64 32768LL
 #else
+#define SEL_HAS_4B 0
 #define SEL_4B_MIN_N_32 0x7FFFFFFFFFFFFFFFLL
 #define SEL_4B_MIN_N_64 0x7FFFFFFFFFFFFFFFLL
 #endif
 
-#if SEL_BACKEND != 1
+#if SEL_HAS_4B
 SEL_AINLINE uint64_t SEL_FN(popcnt64)(uint64_t x) {
 #if (defined(__POPCNT__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__))
     return (uint64_t)__builtin_popcountll(x);
@@ -133,6 +138,23 @@ SEL_AINLINE uint32x4_t SEL_FN(load_u32_neon_m)(const uint32_t *p, uint32x4_t vx,
     uint32x4_t v = vld1q_u32(p);
     uint32x4_t s = vreinterpretq_u32_s32(vshrq_n_s32(vreinterpretq_s32_u32(v), 31));
     return veorq_u32(v, vorrq_u32(vandq_u32(s, vf), vx));
+}
+#elif SEL_BACKEND == 5
+SEL_AINLINE __m128i SEL_FN(load_u32_v128_m)(const uint32_t *p, __m128i vx, __m128i vf) {
+    __m128i v = _mm_loadu_si128((const __m128i *)p);
+    return _mm_xor_si128(v, _mm_or_si128(_mm_and_si128(_mm_srai_epi32(v, 31), vf), vx));
+}
+SEL_AINLINE uint64_t SEL_FN(hsum_u32_v128)(__m128i v) {
+    __m128i z = _mm_setzero_si128();
+    __m128i s = _mm_add_epi64(_mm_unpacklo_epi32(v, z), _mm_unpackhi_epi32(v, z));
+    s = _mm_add_epi64(s, _mm_unpackhi_epi64(s, s));
+    return (uint64_t)_mm_cvtsi128_si64(s);
+}
+#elif SEL_BACKEND == 6
+SEL_AINLINE v128_t SEL_FN(load_u32_w128_m)(const uint32_t *p, v128_t vx, v128_t vf) {
+    v128_t v = wasm_v128_load(p);
+    v128_t s = wasm_i32x4_shr(v, 31);
+    return wasm_v128_xor(v, wasm_v128_or(wasm_v128_and(s, vf), vx));
 }
 #endif
 
@@ -269,6 +291,64 @@ TTSORT_NOINLINE static uint32_t SEL_FN(select32_4a)(const uint32_t *x, long long
             c2 += (uint64_t)vaddvq_u32(a2);
             c3 += (uint64_t)vaddvq_u32(a3);
         }
+#elif SEL_BACKEND == 5
+        __m128i vt1 = _mm_set1_epi32((int32_t)(t1 ^ 0x80000000u));
+        __m128i vt2 = _mm_set1_epi32((int32_t)(t2 ^ 0x80000000u));
+        __m128i vt3 = _mm_set1_epi32((int32_t)(t3 ^ 0x80000000u));
+        __m128i vsx = _mm_set1_epi32((int32_t)(xmask ^ 0x80000000u));
+        __m128i vf  = _mm_set1_epi32((int32_t)(mode == 2 ? 0x7FFFFFFFu : 0u));
+        __m128i a1 = _mm_setzero_si128(), a2 = _mm_setzero_si128(), a3 = _mm_setzero_si128();
+        for (; i + 4 <= n; i += 4) {
+            __m128i v0 = SEL_FN(load_u32_v128_m)(x + i, vsx, vf);
+            a1 = _mm_sub_epi32(a1, _mm_cmpgt_epi32(vt1, v0));
+            a2 = _mm_sub_epi32(a2, _mm_cmpgt_epi32(vt2, v0));
+            a3 = _mm_sub_epi32(a3, _mm_cmpgt_epi32(vt3, v0));
+        }
+        c1 = SEL_FN(hsum_u32_v128)(a1);
+        c2 = SEL_FN(hsum_u32_v128)(a2);
+        c3 = SEL_FN(hsum_u32_v128)(a3);
+#elif SEL_BACKEND == 6
+        v128_t vt1 = wasm_u32x4_splat(t1), vt2 = wasm_u32x4_splat(t2), vt3 = wasm_u32x4_splat(t3);
+        v128_t vx = wasm_u32x4_splat(xmask), vf = wasm_u32x4_splat(fmask);
+        v128_t a1 = wasm_u32x4_splat(0u), a2 = wasm_u32x4_splat(0u), a3 = wasm_u32x4_splat(0u);
+        for (; i + 4 <= n; i += 4) {
+            v128_t v0 = SEL_FN(load_u32_w128_m)(x + i, vx, vf);
+            a1 = wasm_i32x4_sub(a1, wasm_u32x4_lt(v0, vt1));
+            a2 = wasm_i32x4_sub(a2, wasm_u32x4_lt(v0, vt2));
+            a3 = wasm_i32x4_sub(a3, wasm_u32x4_lt(v0, vt3));
+        }
+        c1 = (uint64_t)wasm_u32x4_extract_lane(a1, 0) + (uint64_t)wasm_u32x4_extract_lane(a1, 1)
+           + (uint64_t)wasm_u32x4_extract_lane(a1, 2) + (uint64_t)wasm_u32x4_extract_lane(a1, 3);
+        c2 = (uint64_t)wasm_u32x4_extract_lane(a2, 0) + (uint64_t)wasm_u32x4_extract_lane(a2, 1)
+           + (uint64_t)wasm_u32x4_extract_lane(a2, 2) + (uint64_t)wasm_u32x4_extract_lane(a2, 3);
+        c3 = (uint64_t)wasm_u32x4_extract_lane(a3, 0) + (uint64_t)wasm_u32x4_extract_lane(a3, 1)
+           + (uint64_t)wasm_u32x4_extract_lane(a3, 2) + (uint64_t)wasm_u32x4_extract_lane(a3, 3);
+#elif SEL_BACKEND == 7
+        svbool_t pg = svptrue_b32();
+        long long w = (long long)svcntw();
+        svuint32_t vt1 = svdup_n_u32(t1), vt2 = svdup_n_u32(t2), vt3 = svdup_n_u32(t3);
+        svuint32_t vx = svdup_n_u32(xmask), vf = svdup_n_u32(fmask);
+        for (; i + w <= n; i += w) {
+            svuint32_t v = svld1_u32(pg, x + i);
+            svuint32_t s = svreinterpret_u32_s32(svasr_n_s32_x(pg, svreinterpret_s32_u32(v), 31));
+            v = sveor_u32_x(pg, v, svorr_u32_x(pg, svand_u32_x(pg, s, vf), vx));
+            c1 += svcntp_b32(pg, svcmplt_u32(pg, v, vt1));
+            c2 += svcntp_b32(pg, svcmplt_u32(pg, v, vt2));
+            c3 += svcntp_b32(pg, svcmplt_u32(pg, v, vt3));
+        }
+#elif SEL_BACKEND == 8
+        size_t vl = __riscv_vsetvlmax_e32m1();
+        long long w = (long long)vl;
+        for (; i + w <= n; i += w) {
+            vuint32m1_t v = __riscv_vle32_v_u32m1(x + i, vl);
+            vuint32m1_t s = __riscv_vreinterpret_v_i32m1_u32m1(
+                __riscv_vsra_vx_i32m1(__riscv_vreinterpret_v_u32m1_i32m1(v), 31, vl));
+            v = __riscv_vxor_vv_u32m1(v,
+                __riscv_vor_vx_u32m1(__riscv_vand_vx_u32m1(s, fmask, vl), xmask, vl), vl);
+            c1 += (uint64_t)__riscv_vcpop_m_b32(__riscv_vmsltu_vx_u32m1_b32(v, t1, vl), vl);
+            c2 += (uint64_t)__riscv_vcpop_m_b32(__riscv_vmsltu_vx_u32m1_b32(v, t2, vl), vl);
+            c3 += (uint64_t)__riscv_vcpop_m_b32(__riscv_vmsltu_vx_u32m1_b32(v, t3, vl), vl);
+        }
 #endif
         for (; i < n; i++) {
             uint64_t u = (uint64_t)SEL_FN(xform_u32_scalar)(x[i], xmask, fmask);
@@ -285,7 +365,7 @@ TTSORT_NOINLINE static uint32_t SEL_FN(select32_4a)(const uint32_t *x, long long
 }
 
 /* 4-bit (16-way) bit-sliced 32-bit selection (8 passes). */
-#if SEL_BACKEND != 1
+#if SEL_HAS_4B
 TTSORT_NOINLINE static uint32_t SEL_FN(select32_4b)(const uint32_t *x, long long n, uint64_t target, int mode) {
     uint32_t xmask = (mode == 1) ? 0u : 0x80000000u;
     uint32_t fmask = (mode == 2) ? 0xFFFFFFFFu : 0u;
@@ -362,6 +442,57 @@ TTSORT_NOINLINE static uint32_t SEL_FN(select32_4b)(const uint32_t *x, long long
             }
             SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);
         }
+#elif SEL_BACKEND == 5
+        __m128i vx = _mm_set1_epi32((int32_t)xmask);
+        __m128i vf = _mm_set1_epi32((int32_t)fmask);
+        __m128i v_pmask  = _mm_set1_epi32((int32_t)pmask);
+        __m128i v_prefix = _mm_set1_epi32((int32_t)prefix);
+        int lsh = 28 - shift;
+        for (; i + 64 <= n; i += 64) {
+            uint64_t eq = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+            for (int g = 0; g < 16; g++) {
+                __m128i v = SEL_FN(load_u32_v128_m)(x + i + g * 4, vx, vf);
+                uint64_t me = (shift == 28)
+                    ? 0xFULL
+                    : (uint64_t)(uint32_t)_mm_movemask_ps(
+                          _mm_castsi128_ps(_mm_cmpeq_epi32(_mm_and_si128(v, v_pmask), v_prefix)));
+                __m128i vs = _mm_slli_epi32(v, lsh);
+                uint64_t m3 = (uint64_t)(uint32_t)_mm_movemask_ps(_mm_castsi128_ps(vs));
+                vs = _mm_add_epi32(vs, vs);
+                uint64_t m2 = (uint64_t)(uint32_t)_mm_movemask_ps(_mm_castsi128_ps(vs));
+                vs = _mm_add_epi32(vs, vs);
+                uint64_t m1 = (uint64_t)(uint32_t)_mm_movemask_ps(_mm_castsi128_ps(vs));
+                vs = _mm_add_epi32(vs, vs);
+                uint64_t m0 = (uint64_t)(uint32_t)_mm_movemask_ps(_mm_castsi128_ps(vs));
+                int sh = g * 4;
+                eq |= me << sh; b0 |= m0 << sh; b1 |= m1 << sh; b2 |= m2 << sh; b3 |= m3 << sh;
+            }
+            SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);
+        }
+#elif SEL_BACKEND == 6
+        v128_t vx = wasm_u32x4_splat(xmask), vf = wasm_u32x4_splat(fmask);
+        v128_t v_pmask = wasm_u32x4_splat(pmask), v_prefix = wasm_u32x4_splat(prefix);
+        uint32_t lsh = (uint32_t)(28 - shift);
+        for (; i + 64 <= n; i += 64) {
+            uint64_t eq = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+            for (int g = 0; g < 16; g++) {
+                v128_t v = SEL_FN(load_u32_w128_m)(x + i + g * 4, vx, vf);
+                uint64_t me = (shift == 28)
+                    ? 0xFULL
+                    : (uint64_t)(uint32_t)wasm_i32x4_bitmask(wasm_i32x4_eq(wasm_v128_and(v, v_pmask), v_prefix));
+                v128_t vs = wasm_i32x4_shl(v, lsh);
+                uint64_t m3 = (uint64_t)(uint32_t)wasm_i32x4_bitmask(vs);
+                vs = wasm_i32x4_add(vs, vs);
+                uint64_t m2 = (uint64_t)(uint32_t)wasm_i32x4_bitmask(vs);
+                vs = wasm_i32x4_add(vs, vs);
+                uint64_t m1 = (uint64_t)(uint32_t)wasm_i32x4_bitmask(vs);
+                vs = wasm_i32x4_add(vs, vs);
+                uint64_t m0 = (uint64_t)(uint32_t)wasm_i32x4_bitmask(vs);
+                int sh = g * 4;
+                eq |= me << sh; b0 |= m0 << sh; b1 |= m1 << sh; b2 |= m2 << sh; b3 |= m3 << sh;
+            }
+            SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);
+        }
 #endif
 
         /* PROT_NONE-safe tail (< 64 elements). */
@@ -393,7 +524,7 @@ static uint32_t SEL_FN(select32_dispatch)(const uint32_t *x, long long n, long l
     if (n <= 0) return 0u;
     if (k < 0) k = 0;
     if (k >= n) k = n - 1;
-#if SEL_BACKEND != 1
+#if SEL_HAS_4B
     if (n >= SEL_4B_MIN_N_32) return SEL_FN(select32_4b)(x, n, (uint64_t)k, mode);
 #endif
     return SEL_FN(select32_4a)(x, n, (uint64_t)k, mode);
@@ -456,6 +587,22 @@ SEL_AINLINE uint64x2_t SEL_FN(load_u64_neon_m)(const uint64_t *p, uint64x2_t vx,
     uint64x2_t v = vld1q_u64(p);
     uint64x2_t s = vreinterpretq_u64_s64(vshrq_n_s64(vreinterpretq_s64_u64(v), 63));
     return veorq_u64(v, vorrq_u64(vandq_u64(s, vf), vx));
+}
+#elif SEL_BACKEND == 5
+SEL_AINLINE __m128i SEL_FN(load_u64_v128_m)(const uint64_t *p, __m128i vx, __m128i vf) {
+    __m128i v = _mm_loadu_si128((const __m128i *)p);
+    __m128i neg = _mm_cmpgt_epi64(_mm_setzero_si128(), v);
+    return _mm_xor_si128(v, _mm_or_si128(_mm_and_si128(neg, vf), vx));
+}
+SEL_AINLINE uint64_t SEL_FN(hsum_u64_v128)(__m128i v) {
+    __m128i s = _mm_add_epi64(v, _mm_unpackhi_epi64(v, v));
+    return (uint64_t)_mm_cvtsi128_si64(s);
+}
+#elif SEL_BACKEND == 6
+SEL_AINLINE v128_t SEL_FN(load_u64_w128_m)(const uint64_t *p, v128_t vx, v128_t vf) {
+    v128_t v = wasm_v128_load(p);
+    v128_t s = wasm_i64x2_shr(v, 63);
+    return wasm_v128_xor(v, wasm_v128_or(wasm_v128_and(s, vf), vx));
 }
 #endif
 
@@ -522,6 +669,64 @@ TTSORT_NOINLINE static uint64_t SEL_FN(select64_4a)(const uint64_t *x, long long
             a3 = vsubq_u64(a3, vcltq_u64(v0, vt3));
         }
         c1 = vaddvq_u64(a1); c2 = vaddvq_u64(a2); c3 = vaddvq_u64(a3);
+#elif SEL_BACKEND == 5
+        __m128i vt1 = _mm_set1_epi64x((int64_t)(t1 ^ 0x8000000000000000ULL));
+        __m128i vt2 = _mm_set1_epi64x((int64_t)(t2 ^ 0x8000000000000000ULL));
+        __m128i vt3 = _mm_set1_epi64x((int64_t)(t3 ^ 0x8000000000000000ULL));
+        __m128i vsx = _mm_set1_epi64x((int64_t)(xmask ^ 0x8000000000000000ULL));
+        __m128i vf  = _mm_set1_epi64x((int64_t)(mode == 2 ? 0x7FFFFFFFFFFFFFFFULL : 0ULL));
+        __m128i a1 = _mm_setzero_si128(), a2 = _mm_setzero_si128(), a3 = _mm_setzero_si128();
+        for (; i + 2 <= n; i += 2) {
+            __m128i v0 = SEL_FN(load_u64_v128_m)(x + i, vsx, vf);
+            a1 = _mm_sub_epi64(a1, _mm_cmpgt_epi64(vt1, v0));
+            a2 = _mm_sub_epi64(a2, _mm_cmpgt_epi64(vt2, v0));
+            a3 = _mm_sub_epi64(a3, _mm_cmpgt_epi64(vt3, v0));
+        }
+        c1 = SEL_FN(hsum_u64_v128)(a1);
+        c2 = SEL_FN(hsum_u64_v128)(a2);
+        c3 = SEL_FN(hsum_u64_v128)(a3);
+#elif SEL_BACKEND == 6
+        v128_t vt1 = wasm_i64x2_splat((int64_t)(t1 ^ 0x8000000000000000ULL));
+        v128_t vt2 = wasm_i64x2_splat((int64_t)(t2 ^ 0x8000000000000000ULL));
+        v128_t vt3 = wasm_i64x2_splat((int64_t)(t3 ^ 0x8000000000000000ULL));
+        v128_t vsx = wasm_u64x2_splat(xmask ^ 0x8000000000000000ULL);
+        v128_t vf  = wasm_u64x2_splat(mode == 2 ? 0x7FFFFFFFFFFFFFFFULL : 0ULL);
+        v128_t a1 = wasm_u64x2_splat(0ULL), a2 = wasm_u64x2_splat(0ULL), a3 = wasm_u64x2_splat(0ULL);
+        for (; i + 2 <= n; i += 2) {
+            v128_t v0 = SEL_FN(load_u64_w128_m)(x + i, vsx, vf);
+            a1 = wasm_i64x2_sub(a1, wasm_i64x2_gt(vt1, v0));
+            a2 = wasm_i64x2_sub(a2, wasm_i64x2_gt(vt2, v0));
+            a3 = wasm_i64x2_sub(a3, wasm_i64x2_gt(vt3, v0));
+        }
+        c1 = wasm_u64x2_extract_lane(a1, 0) + wasm_u64x2_extract_lane(a1, 1);
+        c2 = wasm_u64x2_extract_lane(a2, 0) + wasm_u64x2_extract_lane(a2, 1);
+        c3 = wasm_u64x2_extract_lane(a3, 0) + wasm_u64x2_extract_lane(a3, 1);
+#elif SEL_BACKEND == 7
+        svbool_t pg = svptrue_b64();
+        long long w = (long long)svcntd();
+        svuint64_t vt1 = svdup_n_u64(t1), vt2 = svdup_n_u64(t2), vt3 = svdup_n_u64(t3);
+        svuint64_t vx = svdup_n_u64(xmask), vf = svdup_n_u64(fmask);
+        for (; i + w <= n; i += w) {
+            svuint64_t v = svld1_u64(pg, x + i);
+            svuint64_t s = svreinterpret_u64_s64(svasr_n_s64_x(pg, svreinterpret_s64_u64(v), 63));
+            v = sveor_u64_x(pg, v, svorr_u64_x(pg, svand_u64_x(pg, s, vf), vx));
+            c1 += svcntp_b64(pg, svcmplt_u64(pg, v, vt1));
+            c2 += svcntp_b64(pg, svcmplt_u64(pg, v, vt2));
+            c3 += svcntp_b64(pg, svcmplt_u64(pg, v, vt3));
+        }
+#elif SEL_BACKEND == 8
+        size_t vl = __riscv_vsetvlmax_e64m1();
+        long long w = (long long)vl;
+        for (; i + w <= n; i += w) {
+            vuint64m1_t v = __riscv_vle64_v_u64m1(x + i, vl);
+            vuint64m1_t s = __riscv_vreinterpret_v_i64m1_u64m1(
+                __riscv_vsra_vx_i64m1(__riscv_vreinterpret_v_u64m1_i64m1(v), 63, vl));
+            v = __riscv_vxor_vv_u64m1(v,
+                __riscv_vor_vx_u64m1(__riscv_vand_vx_u64m1(s, fmask, vl), xmask, vl), vl);
+            c1 += (uint64_t)__riscv_vcpop_m_b64(__riscv_vmsltu_vx_u64m1_b64(v, t1, vl), vl);
+            c2 += (uint64_t)__riscv_vcpop_m_b64(__riscv_vmsltu_vx_u64m1_b64(v, t2, vl), vl);
+            c3 += (uint64_t)__riscv_vcpop_m_b64(__riscv_vmsltu_vx_u64m1_b64(v, t3, vl), vl);
+        }
 #endif
         for (; i < n; i++) {
             uint64_t u = SEL_FN(xform_u64_scalar)(x[i], xmask, fmask);
@@ -538,7 +743,7 @@ TTSORT_NOINLINE static uint64_t SEL_FN(select64_4a)(const uint64_t *x, long long
 }
 
 /* 4-bit (16-way) bit-sliced 64-bit selection (16 passes). */
-#if SEL_BACKEND != 1
+#if SEL_HAS_4B
 TTSORT_NOINLINE static uint64_t SEL_FN(select64_4b)(const uint64_t *x, long long n, uint64_t target, int mode) {
     uint64_t xmask = (mode == 1) ? 0ULL : 0x8000000000000000ULL;
     uint64_t fmask = (mode == 2) ? 0xFFFFFFFFFFFFFFFFULL : 0ULL;
@@ -615,6 +820,57 @@ TTSORT_NOINLINE static uint64_t SEL_FN(select64_4b)(const uint64_t *x, long long
             }
             SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);
         }
+#elif SEL_BACKEND == 5
+        __m128i vx = _mm_set1_epi64x((int64_t)xmask);
+        __m128i vf = _mm_set1_epi64x((int64_t)fmask);
+        __m128i v_pmask  = _mm_set1_epi64x((int64_t)pmask);
+        __m128i v_prefix = _mm_set1_epi64x((int64_t)prefix);
+        int lsh = 60 - shift;
+        for (; i + 64 <= n; i += 64) {
+            uint64_t eq = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+            for (int g = 0; g < 32; g++) {
+                __m128i v = SEL_FN(load_u64_v128_m)(x + i + g * 2, vx, vf);
+                uint64_t me = (shift == 60)
+                    ? 0x3ULL
+                    : (uint64_t)(uint32_t)_mm_movemask_pd(
+                          _mm_castsi128_pd(_mm_cmpeq_epi64(_mm_and_si128(v, v_pmask), v_prefix)));
+                __m128i vs = _mm_slli_epi64(v, lsh);
+                uint64_t m3 = (uint64_t)(uint32_t)_mm_movemask_pd(_mm_castsi128_pd(vs));
+                vs = _mm_add_epi64(vs, vs);
+                uint64_t m2 = (uint64_t)(uint32_t)_mm_movemask_pd(_mm_castsi128_pd(vs));
+                vs = _mm_add_epi64(vs, vs);
+                uint64_t m1 = (uint64_t)(uint32_t)_mm_movemask_pd(_mm_castsi128_pd(vs));
+                vs = _mm_add_epi64(vs, vs);
+                uint64_t m0 = (uint64_t)(uint32_t)_mm_movemask_pd(_mm_castsi128_pd(vs));
+                int sh = g * 2;
+                eq |= me << sh; b0 |= m0 << sh; b1 |= m1 << sh; b2 |= m2 << sh; b3 |= m3 << sh;
+            }
+            SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);
+        }
+#elif SEL_BACKEND == 6
+        v128_t vx = wasm_u64x2_splat(xmask), vf = wasm_u64x2_splat(fmask);
+        v128_t v_pmask = wasm_u64x2_splat(pmask), v_prefix = wasm_u64x2_splat(prefix);
+        uint32_t lsh = (uint32_t)(60 - shift);
+        for (; i + 64 <= n; i += 64) {
+            uint64_t eq = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+            for (int g = 0; g < 32; g++) {
+                v128_t v = SEL_FN(load_u64_w128_m)(x + i + g * 2, vx, vf);
+                uint64_t me = (shift == 60)
+                    ? 0x3ULL
+                    : (uint64_t)(uint32_t)wasm_i64x2_bitmask(wasm_i64x2_eq(wasm_v128_and(v, v_pmask), v_prefix));
+                v128_t vs = wasm_i64x2_shl(v, lsh);
+                uint64_t m3 = (uint64_t)(uint32_t)wasm_i64x2_bitmask(vs);
+                vs = wasm_i64x2_add(vs, vs);
+                uint64_t m2 = (uint64_t)(uint32_t)wasm_i64x2_bitmask(vs);
+                vs = wasm_i64x2_add(vs, vs);
+                uint64_t m1 = (uint64_t)(uint32_t)wasm_i64x2_bitmask(vs);
+                vs = wasm_i64x2_add(vs, vs);
+                uint64_t m0 = (uint64_t)(uint32_t)wasm_i64x2_bitmask(vs);
+                int sh = g * 2;
+                eq |= me << sh; b0 |= m0 << sh; b1 |= m1 << sh; b2 |= m2 << sh; b3 |= m3 << sh;
+            }
+            SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);
+        }
 #endif
 
         /* PROT_NONE-safe tail (< 64 elements). */
@@ -646,7 +902,7 @@ static uint64_t SEL_FN(select64_dispatch)(const uint64_t *x, long long n, long l
     if (n <= 0) return 0ULL;
     if (k < 0) k = 0;
     if (k >= n) k = n - 1;
-#if SEL_BACKEND != 1
+#if SEL_HAS_4B
     if (n >= SEL_4B_MIN_N_64) return SEL_FN(select64_4b)(x, n, (uint64_t)k, mode);
 #endif
     return SEL_FN(select64_4a)(x, n, (uint64_t)k, mode);
@@ -728,6 +984,65 @@ TTSORT_NOINLINE static uint16_t SEL_FN(select16_4a)(const uint16_t *x, long long
             c2 += (uint64_t)vaddlvq_u16(a2);
             c3 += (uint64_t)vaddlvq_u16(a3);
         }
+#elif SEL_BACKEND == 5
+        __m128i vt1 = _mm_set1_epi16((int16_t)(t1 ^ 0x8000u));
+        __m128i vt2 = _mm_set1_epi16((int16_t)(t2 ^ 0x8000u));
+        __m128i vt3 = _mm_set1_epi16((int16_t)(t3 ^ 0x8000u));
+        __m128i vsx = _mm_set1_epi16((int16_t)(is_signed ? 0u : 0x8000u));
+        for (; i + 8 <= n; i += 8) {
+            __m128i v = _mm_xor_si128(_mm_loadu_si128((const __m128i *)(x + i)), vsx);
+            uint32_t m1 = (uint32_t)_mm_movemask_epi8(_mm_cmpgt_epi16(vt1, v));
+            uint32_t m2 = (uint32_t)_mm_movemask_epi8(_mm_cmpgt_epi16(vt2, v));
+            uint32_t m3 = (uint32_t)_mm_movemask_epi8(_mm_cmpgt_epi16(vt3, v));
+            c1 += SEL_FN(popcnt64)((uint64_t)m1) >> 1;
+            c2 += SEL_FN(popcnt64)((uint64_t)m2) >> 1;
+            c3 += SEL_FN(popcnt64)((uint64_t)m3) >> 1;
+        }
+#elif SEL_BACKEND == 6
+        v128_t vt1 = wasm_u16x8_splat((uint16_t)t1);
+        v128_t vt2 = wasm_u16x8_splat((uint16_t)t2);
+        v128_t vt3 = wasm_u16x8_splat((uint16_t)t3);
+        v128_t vx  = wasm_u16x8_splat((uint16_t)xmask);
+        while (i + 8 <= n) {
+            long long lim = n - 8;
+            if (lim > i + 32768) lim = i + 32768;
+            v128_t a1 = wasm_u16x8_splat(0u), a2 = wasm_u16x8_splat(0u), a3 = wasm_u16x8_splat(0u);
+            for (; i <= lim; i += 8) {
+                v128_t v = wasm_v128_xor(wasm_v128_load(x + i), vx);
+                a1 = wasm_i16x8_sub(a1, wasm_u16x8_lt(v, vt1));
+                a2 = wasm_i16x8_sub(a2, wasm_u16x8_lt(v, vt2));
+                a3 = wasm_i16x8_sub(a3, wasm_u16x8_lt(v, vt3));
+            }
+            v128_t p1 = wasm_u32x4_extadd_pairwise_u16x8(a1);
+            v128_t p2 = wasm_u32x4_extadd_pairwise_u16x8(a2);
+            v128_t p3 = wasm_u32x4_extadd_pairwise_u16x8(a3);
+            c1 += (uint64_t)wasm_u32x4_extract_lane(p1, 0) + (uint64_t)wasm_u32x4_extract_lane(p1, 1)
+                + (uint64_t)wasm_u32x4_extract_lane(p1, 2) + (uint64_t)wasm_u32x4_extract_lane(p1, 3);
+            c2 += (uint64_t)wasm_u32x4_extract_lane(p2, 0) + (uint64_t)wasm_u32x4_extract_lane(p2, 1)
+                + (uint64_t)wasm_u32x4_extract_lane(p2, 2) + (uint64_t)wasm_u32x4_extract_lane(p2, 3);
+            c3 += (uint64_t)wasm_u32x4_extract_lane(p3, 0) + (uint64_t)wasm_u32x4_extract_lane(p3, 1)
+                + (uint64_t)wasm_u32x4_extract_lane(p3, 2) + (uint64_t)wasm_u32x4_extract_lane(p3, 3);
+        }
+#elif SEL_BACKEND == 7
+        svbool_t pg = svptrue_b16();
+        long long w = (long long)svcnth();
+        svuint16_t vt1 = svdup_n_u16((uint16_t)t1), vt2 = svdup_n_u16((uint16_t)t2), vt3 = svdup_n_u16((uint16_t)t3);
+        svuint16_t vx = svdup_n_u16((uint16_t)xmask);
+        for (; i + w <= n; i += w) {
+            svuint16_t v = sveor_u16_x(pg, svld1_u16(pg, x + i), vx);
+            c1 += svcntp_b16(pg, svcmplt_u16(pg, v, vt1));
+            c2 += svcntp_b16(pg, svcmplt_u16(pg, v, vt2));
+            c3 += svcntp_b16(pg, svcmplt_u16(pg, v, vt3));
+        }
+#elif SEL_BACKEND == 8
+        size_t vl = __riscv_vsetvlmax_e16m1();
+        long long w = (long long)vl;
+        for (; i + w <= n; i += w) {
+            vuint16m1_t v = __riscv_vxor_vx_u16m1(__riscv_vle16_v_u16m1(x + i, vl), (uint16_t)xmask, vl);
+            c1 += (uint64_t)__riscv_vcpop_m_b16(__riscv_vmsltu_vx_u16m1_b16(v, (uint16_t)t1, vl), vl);
+            c2 += (uint64_t)__riscv_vcpop_m_b16(__riscv_vmsltu_vx_u16m1_b16(v, (uint16_t)t2, vl), vl);
+            c3 += (uint64_t)__riscv_vcpop_m_b16(__riscv_vmsltu_vx_u16m1_b16(v, (uint16_t)t3, vl), vl);
+        }
 #endif
         for (; i < n; i++) {
             uint64_t u = (uint64_t)((uint32_t)x[i] ^ xmask);
@@ -767,6 +1082,7 @@ uint16_t SEL_FN(uint16_select)(const uint16_t *x, long long n, long long k) {
 #undef SEL_CAT
 #undef SEL_FN
 #undef SEL_AINLINE
+#undef SEL_HAS_4B
 #undef SEL_4B_MIN_N_32
 #undef SEL_4B_MIN_N_64
 #undef SEL_PFX

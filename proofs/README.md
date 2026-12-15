@@ -5,7 +5,8 @@ Standalone Lean 4 proofs (`proofs/lean-toolchain`, zero external dependencies) a
 ## Scope
 
 - **Algorithms (all sizes, Lean 4):** sorting, periodic/vertical merge, streaming top-k, compaction, bit-sliced selection, 16-bit and 128-bit sorts, and sign/float/descending/`argtopk` reductions. Zero `sorry`, zero `native_decide`, standard axioms only (`scripts/check_lean_axioms.py`).
-- **Compiled machine code (fixed sizes, `angr` + Z3 -> Lean):** extracts comparator DAGs from all four compiled ELF backends, proves exact equivalence against Lean-emitted plans (with Z3-proved sign/IEEE-754 `totalOrder` bijections and 0-1 SAT miters), and differentially cross-checks extracted DAGs against concrete execution of the compiled `.o` binary on the host ISA:
+- **Compiled machine code (fixed sizes, `angr` + Z3 -> Lean):** extracts comparator DAGs from all five compiled ELF backends (`avx2`, `avx512`, `sse42`, `neon`, `portable`), proves exact equivalence against Lean-emitted plans (with Z3-proved sign/IEEE-754 `totalOrder` bijections and 0-1 SAT miters), and differentially cross-checks extracted DAGs against concrete execution of the compiled `.o` binary on the host ISA:
+  - `build/ttsort_sse42.o`: `int32` (N = 256, 512, 1024), `int64` (N = 64, 128), `uint32`/`float32` asc/desc (N = 256), `uint64`/`float64` asc/desc (N = 64), `topk` (0-1 SAT miter vs Lean sort: `int32`/`int64` N = 64, k = 8).
   - `build/ttsort_avx2.o`: `int32` (N = 16, 64, 761, 1024), `int64` (N = 16, 64, 128), `uint32`/`float32`/`uint64`/`float64` (N = 64), descending `uint32`/`float32`/`float64` (N = 16), `int16`/`uint16` (N = 16, 32), `topk` (0-1 SAT miter vs Lean sort: `int32` N = 64, `int64` N = 128, k = 8).
   - `build/ttsort_avx512.o`: `int32` (N = 64..1024, 761), `int64` (N = 8..512), `uint32`/`float32` asc/desc (N = 256), `uint64` (N = 64 XOR, N = 128 native), `float64` asc/desc (N = 64), `int16`/`uint16` (N = 32), `topk` (0-1 SAT miter vs Lean sort: `int32`/`int64` N = 64, k = 8).
   - `build/ttsort_neon.o`: `int32` (N = 256, 512, 1024), `int64` (N = 64, 128), `uint32`/`float32` asc/desc (N = 256), `uint64`/`float64` asc/desc (N = 64), `int16`/`uint16` (N = 16, 32), `topk` (0-1 SAT miter vs Lean sort: `int32`/`int64` N = 64, k = 8).
@@ -28,7 +29,7 @@ Sizes beyond the concrete targets above, compiler/flag builds outside the verifi
 |---|---|
 | `PeriodicMerge` | Periodic merge networks for powers of two |
 | `VerticalTransposeSort` | Vertical SIMD transpose-and-sort soundness |
-| `VpmSort` | Arbitrary-N vertical periodic merge sort and kernel certificates |
+| `VpmSort` | Arbitrary-N vertical periodic merge sort, unit-stride VLA transpose (`VlaTranspose`), and kernel certificates |
 | `TopK` | Streaming top-k networks, padding, and XOR domain transforms |
 | `ORCompact` | Oblivious tight compaction stability and tightness |
 | `SelectBitSlice` | Constant-time 2-bit and 4-bit bit-sliced selection |

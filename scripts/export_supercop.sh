@@ -40,6 +40,40 @@ emit_impl_16() {
     cp "$ROOT/src/ttsort_internal.h" "$dir/ttsort_internal.h"
     cp "$ROOT/src/ttsort_16.inc" "$dir/ttsort_16.inc"
 
+    local fb_hdr="" fb_ns="" fb_inc="" fb_call="ttsort_${backend}_int16((int16_t *)array, n);"
+    if [ "$backend" = "sve" ]; then
+        fb_hdr="#include <arm_neon.h>"
+        fb_ns="#define ttsort_neon_int16       CRYPTO_NAMESPACE(neon_int16)
+#define ttsort_neon_int16_down  CRYPTO_NAMESPACE(neon_int16_down)
+#define ttsort_neon_uint16      CRYPTO_NAMESPACE(neon_uint16)
+#define ttsort_neon_uint16_down CRYPTO_NAMESPACE(neon_uint16_down)"
+        fb_inc="#define S16_PFX neon
+#define S16_BACKEND 4
+#include \"ttsort_16.inc\"
+
+static int ttsort_sc_sve_is_pow2_vl(void) {
+    uint64_t w = (uint64_t)svcntw();
+    return (w >= 4u) && ((w & (w - 1u)) == 0u);
+}"
+        fb_call="if (ttsort_sc_sve_is_pow2_vl()) ttsort_sve_int16((int16_t *)array, n);
+    else ttsort_neon_int16((int16_t *)array, n);"
+    elif [ "$backend" = "rvv" ]; then
+        fb_ns="#define ttsort_portable_int16       CRYPTO_NAMESPACE(portable_int16)
+#define ttsort_portable_int16_down  CRYPTO_NAMESPACE(portable_int16_down)
+#define ttsort_portable_uint16      CRYPTO_NAMESPACE(portable_uint16)
+#define ttsort_portable_uint16_down CRYPTO_NAMESPACE(portable_uint16_down)"
+        fb_inc="#define S16_PFX portable
+#define S16_BACKEND 1
+#include \"ttsort_16.inc\"
+
+static int ttsort_sc_rvv_is_pow2_vl(void) {
+    size_t w = __riscv_vsetvlmax_e32m1();
+    return (w >= 4u) && ((w & (w - 1u)) == 0u);
+}"
+        fb_call="if (ttsort_sc_rvv_is_pow2_vl()) ttsort_rvv_int16((int16_t *)array, n);
+    else ttsort_portable_int16((int16_t *)array, n);"
+    fi
+
     cat > "$dir/sort.c" <<EOF
 /*
  * ttsort (int16/${impl}) - Fast, formally verified constant-time SIMD sort.
@@ -48,6 +82,7 @@ emit_impl_16() {
 ${guard}
 #include "crypto_sort.h"
 ${hdr}
+${fb_hdr}
 #ifndef CRYPTO_NAMESPACE
 #define CRYPTO_NAMESPACE(s) ttsort_sc_int16_${impl}_##s
 #endif
@@ -58,6 +93,7 @@ ${hdr}
 #define ttsort_${backend}_int16_down  CRYPTO_NAMESPACE(${backend}_int16_down)
 #define ttsort_${backend}_uint16      CRYPTO_NAMESPACE(${backend}_uint16)
 #define ttsort_${backend}_uint16_down CRYPTO_NAMESPACE(${backend}_uint16_down)
+${fb_ns}
 
 #include "ttsort_internal.h"
 
@@ -67,9 +103,10 @@ volatile uint64_t ttsort_optblocker_64 = 0;
 #define S16_PFX ${backend}
 #define S16_BACKEND ${s16_id}
 #include "ttsort_16.inc"
+${fb_inc}
 
 void crypto_sort(void *array, long long n) {
-    ttsort_${backend}_int16((int16_t *)array, n);
+    ${fb_call}
 }
 EOF
 }
@@ -84,9 +121,84 @@ emit_impl() {
     cp "$ROOT/src/ttsort_internal.h" "$dir/ttsort_internal.h"
     cp "$ROOT/src/ttsort_vpm.inc" "$dir/ttsort_vpm.inc"
     cp "$ROOT/src/ttsort_merge.inc" "$dir/ttsort_merge.inc"
+    cp "$ROOT/src/ttsort_pub_sort.inc" "$dir/ttsort_pub_sort.inc"
+    if [ "$backend" = "neon" ] || [ "$backend" = "sse42" ]; then
+        cp "$ROOT/src/ttsort_vec128.inc" "$dir/ttsort_vec128.inc"
+    elif [ "$backend" = "sve" ] || [ "$backend" = "rvv" ]; then
+        cp "$ROOT/src/ttsort_vla.inc" "$dir/ttsort_vla.inc"
+        cp "$ROOT/src/ttsort_vla_core.inc" "$dir/ttsort_vla_core.inc"
+    fi
     cp "$ROOT/src/ttsort_${backend}.c" "$dir/ttsort_backend.inc"
 
     local extra_defs=""
+    local fb_decl=""
+    local call_body="${fn}((${ctype} *)array, n);"
+    if [ "$backend" = "sve" ]; then
+        cp "$ROOT/src/ttsort_neon.c" "$dir/ttsort_neon.inc"
+        cp "$ROOT/src/ttsort_vec128.inc" "$dir/ttsort_vec128.inc"
+        local neon_defs="#define ttsort_neon_int32             CRYPTO_NAMESPACE(neon_int32)
+#define ttsort_neon_int32_down        CRYPTO_NAMESPACE(neon_int32_down)
+#define ttsort_neon_uint32            CRYPTO_NAMESPACE(neon_uint32)
+#define ttsort_neon_uint32_down       CRYPTO_NAMESPACE(neon_uint32_down)
+#define ttsort_neon_float32           CRYPTO_NAMESPACE(neon_float32)
+#define ttsort_neon_float32_down      CRYPTO_NAMESPACE(neon_float32_down)
+#define ttsort_neon_int64             CRYPTO_NAMESPACE(neon_int64)
+#define ttsort_neon_int64_down        CRYPTO_NAMESPACE(neon_int64_down)
+#define ttsort_neon_uint64            CRYPTO_NAMESPACE(neon_uint64)
+#define ttsort_neon_uint64_down       CRYPTO_NAMESPACE(neon_uint64_down)
+#define ttsort_neon_float64           CRYPTO_NAMESPACE(neon_float64)
+#define ttsort_neon_float64_down      CRYPTO_NAMESPACE(neon_float64_down)"
+        extra_defs="#define ttsort_sve_is_pow2_vl CRYPTO_NAMESPACE(sve_is_pow2_vl)
+${neon_defs}"
+        fb_decl="TTSORT_INTERNAL void ttsort_neon_${prim}(${ctype} *x, long long n);"
+        call_body="if (ttsort_sve_is_pow2_vl()) ${fn}((${ctype} *)array, n);
+    else ttsort_neon_${prim}((${ctype} *)array, n);"
+        cat > "$dir/neon_fallback.c" <<EOF
+/* NEON non-power-of-2 VL fallback companion TU for ttsort (${prim}/${impl}). */
+${guard}
+#include "crypto_sort.h"
+#ifndef CRYPTO_NAMESPACE
+#define CRYPTO_NAMESPACE(s) ttsort_sc_${prim}_${impl}_##s
+#endif
+#define TTSORT_SUPERCOP_ONLY 1
+#define ttsort_optblocker_32 CRYPTO_NAMESPACE(ob32)
+#define ttsort_optblocker_64 CRYPTO_NAMESPACE(ob64)
+${neon_defs}
+#include "ttsort_neon.inc"
+EOF
+    elif [ "$backend" = "rvv" ]; then
+        cp "$ROOT/src/ttsort_portable.c" "$dir/ttsort_portable.inc"
+        local port_defs="#define ttsort_portable_int32             CRYPTO_NAMESPACE(portable_int32)
+#define ttsort_portable_int32_down        CRYPTO_NAMESPACE(portable_int32_down)
+#define ttsort_portable_uint32            CRYPTO_NAMESPACE(portable_uint32)
+#define ttsort_portable_uint32_down       CRYPTO_NAMESPACE(portable_uint32_down)
+#define ttsort_portable_float32           CRYPTO_NAMESPACE(portable_float32)
+#define ttsort_portable_float32_down      CRYPTO_NAMESPACE(portable_float32_down)
+#define ttsort_portable_int64             CRYPTO_NAMESPACE(portable_int64)
+#define ttsort_portable_int64_down        CRYPTO_NAMESPACE(portable_int64_down)
+#define ttsort_portable_uint64            CRYPTO_NAMESPACE(portable_uint64)
+#define ttsort_portable_uint64_down       CRYPTO_NAMESPACE(portable_uint64_down)
+#define ttsort_portable_float64           CRYPTO_NAMESPACE(portable_float64)
+#define ttsort_portable_float64_down      CRYPTO_NAMESPACE(portable_float64_down)"
+        extra_defs="#define ttsort_rvv_is_pow2_vl CRYPTO_NAMESPACE(rvv_is_pow2_vl)
+${port_defs}"
+        fb_decl="TTSORT_INTERNAL void ttsort_portable_${prim}(${ctype} *x, long long n);"
+        call_body="if (ttsort_rvv_is_pow2_vl()) ${fn}((${ctype} *)array, n);
+    else ttsort_portable_${prim}((${ctype} *)array, n);"
+        cat > "$dir/portable_fallback.c" <<EOF
+/* Portable non-power-of-2 VL fallback companion TU for ttsort (${prim}/${impl}). */
+${guard}
+#include "crypto_sort.h"
+#ifndef CRYPTO_NAMESPACE
+#define CRYPTO_NAMESPACE(s) ttsort_sc_${prim}_${impl}_##s
+#endif
+#define TTSORT_SUPERCOP_ONLY 1
+#define ttsort_optblocker_32 CRYPTO_NAMESPACE(ob32)
+#define ttsort_optblocker_64 CRYPTO_NAMESPACE(ob64)
+${port_defs}
+#include "ttsort_portable.inc"
+EOF
+    fi
     if [ "$backend" = "avx512" ] && { [ "$prim" = "int32" ] || [ "$prim" = "uint32" ]; }; then
         cp "$ROOT/src/ttsort_avx2.c" "$dir/ttsort_avx2.inc"
         extra_defs="#define TTSORT_ENABLE_AVX2 1
@@ -116,6 +228,12 @@ ${guard}
 ${extra_defs}
 #include "ttsort_avx2.inc"
 EOF
+    fi
+
+    local optblocker_defs="volatile uint32_t ttsort_optblocker_32 = 0;
+volatile uint64_t ttsort_optblocker_64 = 0;"
+    if [ "$backend" = "portable" ] || [ "$backend" = "rvv" ]; then
+        optblocker_defs=""
     fi
 
     cat > "$dir/sort.c" <<EOF
@@ -149,12 +267,12 @@ ${extra_defs}
 #define ttsort_${backend}_float64_down      CRYPTO_NAMESPACE(${backend}_float64_down)
 
 #include "ttsort_backend.inc"
+${fb_decl}
 
-volatile uint32_t ttsort_optblocker_32 = 0;
-volatile uint64_t ttsort_optblocker_64 = 0;
+${optblocker_defs}
 
 void crypto_sort(void *array, long long n) {
-    ${fn}((${ctype} *)array, n);
+    ${call_body}
 }
 EOF
 }
@@ -171,13 +289,28 @@ GUARD_AVX512_16='#if !defined(__AVX512F__) || !defined(__AVX512BW__)
 #error "ttsortavx512 (int16) requires AVX-512F + AVX-512BW"
 #endif'
 
+GUARD_SSE42='#if !defined(__SSE4_2__)
+#error "ttsortsse42 requires SSE4.2 (-msse4.2 / -march=native)"
+#endif'
+
 GUARD_NEON='#if !defined(__aarch64__) && !defined(_M_ARM64)
 #error "ttsortneon requires AArch64 NEON"
 #endif'
 
+GUARD_SVE='#if !defined(__aarch64__) || !defined(__ARM_FEATURE_SVE)
+#error "ttsortsve requires AArch64 SVE (-march=armv8-a+sve)"
+#endif'
+
+GUARD_RVV='#if !defined(__riscv) || (__riscv_xlen != 64) || !defined(__riscv_v)
+#error "ttsortrvv requires RV64GCV (-march=rv64gcv)"
+#endif'
+
 emit_impl_16 "ttsortavx2"     "avx2"     2 "amd64 avx2"                  "$GUARD_AVX2"      "#include <immintrin.h>"
 emit_impl_16 "ttsortavx512"   "avx512"   3 "amd64 avx512f avx512bw"      "$GUARD_AVX512_16" "#include <immintrin.h>"
+emit_impl_16 "ttsortsse42"    "sse42"    5 "amd64 sse42"                 "$GUARD_SSE42"     "#include <nmmintrin.h>"
 emit_impl_16 "ttsortneon"     "neon"     4 "aarch64"                     "$GUARD_NEON"      "#include <arm_neon.h>"
+emit_impl_16 "ttsortsve"      "sve"      7 "aarch64 sve"                 "$GUARD_SVE"       "#include <arm_sve.h>"
+emit_impl_16 "ttsortrvv"      "rvv"      8 "riscv64 rvv"                 "$GUARD_RVV"       "#include <riscv_vector.h>"
 emit_impl_16 "ttsortportable" "portable" 1 ""                            ""                 ""
 
 for spec in "int32:4:int32_t" "uint32:4:uint32_t" "int64:8:int64_t" "uint64:8:uint64_t"; do
@@ -185,7 +318,10 @@ for spec in "int32:4:int32_t" "uint32:4:uint32_t" "int64:8:int64_t" "uint64:8:ui
     avx512_arch="amd64 avx2 avx512f avx512vl avx512dq"
     emit_impl "$prim" "$bytes" "$ctype" "ttsortavx2" "avx2" "amd64 avx2" "$GUARD_AVX2" "ttsort_avx2_${prim}"
     emit_impl "$prim" "$bytes" "$ctype" "ttsortavx512" "avx512" "$avx512_arch" "$GUARD_AVX512" "ttsort_avx512_${prim}"
+    emit_impl "$prim" "$bytes" "$ctype" "ttsortsse42" "sse42" "amd64 sse42" "$GUARD_SSE42" "ttsort_sse42_${prim}"
     emit_impl "$prim" "$bytes" "$ctype" "ttsortneon" "neon" "aarch64" "$GUARD_NEON" "ttsort_neon_${prim}"
+    emit_impl "$prim" "$bytes" "$ctype" "ttsortsve" "sve" "aarch64 sve" "$GUARD_SVE" "ttsort_sve_${prim}"
+    emit_impl "$prim" "$bytes" "$ctype" "ttsortrvv" "rvv" "riscv64 rvv" "$GUARD_RVV" "ttsort_rvv_${prim}"
     emit_impl "$prim" "$bytes" "$ctype" "ttsortportable" "portable" "" "" "ttsort_portable_${prim}"
 done
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify compiled ttsort ELF objects (AVX2, AVX-512, NEON, portable) against Lean 4."""
+"""Verify compiled ttsort ELF objects (AVX2, AVX-512, SSE4.2, NEON, portable) against Lean 4."""
 import argparse
 import logging
 import multiprocessing
@@ -242,6 +242,11 @@ def install_irop_patches() -> None:
     orig_64to32 = vex_irop.operations["Iop_64to32"]._calculate
     orig_64hi32 = vex_irop.operations["Iop_64HIto32"]._calculate
     orig_32hl64 = vex_irop.operations["Iop_32HLto64"]._calculate
+    orig_32to16 = vex_irop.operations["Iop_32to16"]._calculate
+    orig_32hi16 = vex_irop.operations["Iop_32HIto16"]._calculate
+    orig_16hl32 = vex_irop.operations["Iop_16HLto32"]._calculate
+    orig_shl64 = vex_irop.operations["Iop_Shl64"]._calculate
+    orig_shr64 = vex_irop.operations["Iop_Shr64"]._calculate
 
     def fast_32u64(args):
         a = args[0]
@@ -284,10 +289,53 @@ def install_irop_patches() -> None:
             return hi.args[2]
         return orig_32hl64(args)
 
+    def fast_32to16(args):
+        a = args[0]
+        if a.op == "BVV":
+            return claripy.BVV(a.args[0] & 0xFFFF, 16)
+        if a.op == "Concat" and a.args[-1].size() == 16:
+            return a.args[-1]
+        return claripy.BV("Extract", (15, 0, a))
+
+    def fast_32hi16(args):
+        a = args[0]
+        if a.op == "BVV":
+            return claripy.BVV((a.args[0] >> 16) & 0xFFFF, 16)
+        if a.op == "Concat" and a.args[0].size() == 16:
+            return a.args[0]
+        return claripy.BV("Extract", (31, 16, a))
+
+    def fast_16hl32(args):
+        hi, lo = args
+        if (
+            hi.op == "Extract" and hi.args[0] == 31 and hi.args[1] == 16
+            and lo.op == "Extract" and lo.args[0] == 15 and lo.args[1] == 0
+            and id(hi.args[2]) == id(lo.args[2]) and hi.args[2].size() == 32
+        ):
+            return hi.args[2]
+        return orig_16hl32(args)
+
+    def fast_shl64(args):
+        a, sh = args
+        if sh.op == "BVV" and sh.args[0] == 32 and a.op == "Concat" and len(a.args) == 2 and a.args[1].size() == 32:
+            return claripy.Concat(a.args[1], claripy.BVV(0, 32))
+        return orig_shl64(args)
+
+    def fast_shr64(args):
+        a, sh = args
+        if sh.op == "BVV" and sh.args[0] == 32 and a.op == "Concat" and len(a.args) == 2 and a.args[0].size() == 32:
+            return claripy.Concat(claripy.BVV(0, 32), a.args[0])
+        return orig_shr64(args)
+
     vex_irop.operations["Iop_32Uto64"]._calculate = fast_32u64
     vex_irop.operations["Iop_64to32"]._calculate = fast_64to32
     vex_irop.operations["Iop_64HIto32"]._calculate = fast_64hi32
     vex_irop.operations["Iop_32HLto64"]._calculate = fast_32hl64
+    vex_irop.operations["Iop_32to16"]._calculate = fast_32to16
+    vex_irop.operations["Iop_32HIto16"]._calculate = fast_32hi16
+    vex_irop.operations["Iop_16HLto32"]._calculate = fast_16hl32
+    vex_irop.operations["Iop_Shl64"]._calculate = fast_shl64
+    vex_irop.operations["Iop_Shr64"]._calculate = fast_shr64
 
 
 def _evex_vpshufd_shuffle(src_bv, imm8: int, n_lanes: int):
@@ -438,6 +486,10 @@ def check_rules_z3() -> None:
             (f"max_top_r_{bits}", z3.If(a > top, a, top), top),
             (f"min_comm_{bits}", mn, z3.If(b < a, b, a)),
             (f"max_comm_{bits}", mx, z3.If(b > a, b, a)),
+            (f"not_invol_{bits}", ~(~a), a),
+            (f"not_xor_ones_{bits}", a ^ all_ones, ~a),
+            (f"not_min_{bits}", ~mn, z3.If((~a) > (~b), ~a, ~b)),
+            (f"not_max_{bits}", ~mx, z3.If((~a) < (~b), ~a, ~b)),
             (f"uint_flip_invol_{bits}", (a ^ sign) ^ sign, a),
             (f"uint_flip_order_{bits}", z3.ULE(a, b), (a ^ sign) <= (b ^ sign)),
         ]
@@ -500,6 +552,9 @@ def check_rules_z3() -> None:
         ("extract_sext_32", z3.Extract(31, 0, z3.SignExt(32, x32)), x32),
         ("extract_concat_32", z3.Extract(31, 0, z3.Concat(hi32, x32)), x32),
         ("extract_hi_concat_32", z3.Extract(63, 32, z3.Concat(hi32, x32)), hi32),
+        ("extract_lshr32_concat_32", z3.Extract(31, 0, z3.LShR(z3.Concat(hi32, x32), 32)), hi32),
+        ("extract_shl32_concat_32", z3.Extract(63, 32, z3.Concat(hi32, x32) << 32), x32),
+        ("concat_extract_32_16", z3.Concat(z3.Extract(31, 16, x32), z3.Extract(15, 0, x32)), x32),
         ("concat_extract_64", z3.Concat(z3.Extract(63, 32, x64), z3.Extract(31, 0, x64)), x64),
         ("extract_ite_32", z3.Extract(31, 0, z3.If(c, z3.Concat(hi32, x32), z3.Concat(hi32, y32))), z3.If(c, x32, y32)),
     ])
@@ -775,6 +830,8 @@ def _host_arch_status(arch: str) -> tuple[bool, str]:
         cpuinfo = pathlib.Path("/proc/cpuinfo").read_text()
     except OSError:
         return False, "cannot read /proc/cpuinfo"
+    if arch == "sse42":
+        return (True, "") if "sse4_2" in cpuinfo else (False, "host lacks SSE4.2")
     if arch == "avx2":
         return (True, "") if "avx2" in cpuinfo else (False, "host lacks AVX2")
     if arch == "avx512":
@@ -910,6 +967,7 @@ def _build_diff_runner(
             dispatches.append(f'    else if (strcmp(sym, "{sym}") == 0) {sym}(({cty} *)buf, n);')
 
     enable_macros = {
+        "sse42": ["#define TTSORT_ENABLE_SSE42"],
         "avx2": ["#define TTSORT_ENABLE_AVX2"],
         "avx512": ["#define TTSORT_ENABLE_AVX2", "#define TTSORT_ENABLE_AVX512"],
         "neon": ["#define TTSORT_ENABLE_NEON"],
@@ -1002,13 +1060,14 @@ def unroll_and_extract(
     )
 
     bits = elem_bytes * 8
+    all_ones = (1 << bits) - 1
     top_val = (1 << (bits - 1)) - 1
     sign_val = 1 << (bits - 1)
     out_n, base = (k, out_addr) if is_topk else (n, buf_addr)
     raw_outs = [final.memory.load(base + elem_bytes * i, elem_bytes, endness=proj.arch.memory_endness) for i in range(out_n)]
 
     dag = CanonDag(n)
-    memo: dict[int, int] = {}
+    memo: dict[tuple[int, bool], int] = {}
 
     def xor_key(a):
         return ("BVV", a.args[0]) if a.op == "BVV" else id(a)
@@ -1090,8 +1149,34 @@ def unroll_and_extract(
                         if c_hi.size() == 16 and c_lo.size() == 16 and (hi, lo) in ((31, 16), (15, 0)):
                             node = c_lo if (hi, lo) == (31, 16) else c_hi
                             continue
+            if node.op == "Extract" and node.size() == 32:
+                hi, lo, inner = node.args
+                if (
+                    (hi, lo) == (31, 0) and inner.op == "LShR" and len(inner.args) == 2
+                    and inner.args[1].op == "BVV" and inner.args[1].args[0] == 32
+                    and inner.args[0].op == "Concat" and len(inner.args[0].args) == 2
+                    and inner.args[0].args[0].size() == 32 and inner.args[0].args[1].size() == 32
+                ):
+                    node = inner.args[0].args[0]
+                    continue
+                if (
+                    (hi, lo) == (63, 32) and inner.op == "__lshift__" and len(inner.args) == 2
+                    and inner.args[1].op == "BVV" and inner.args[1].args[0] == 32
+                    and inner.args[0].op == "Concat" and len(inner.args[0].args) == 2
+                    and inner.args[0].args[0].size() == 32 and inner.args[0].args[1].size() == 32
+                ):
+                    node = inner.args[0].args[1]
+                    continue
             if node.op == "Concat" and len(node.args) == 2 and node.size() == bits:
                 c_hi, c_lo = node.args
+                if (
+                    c_hi.op == "Extract" and c_lo.op == "Extract"
+                    and c_hi.args[0] == bits - 1 and c_lo.args[1] == 0
+                    and c_hi.args[1] == c_lo.args[0] + 1
+                    and id(c_hi.args[2]) == id(c_lo.args[2]) and c_hi.args[2].size() == bits
+                ):
+                    node = c_hi.args[2]
+                    continue
                 if c_lo.op == "Extract" and c_lo.args[1] == 0 and c_hi.op == "__xor__" and len(c_hi.args) == 2:
                     lo_sz, src_v = c_lo.size(), c_lo.args[2]
                     if src_v.size() == bits and c_lo.args[0] == lo_sz - 1:
@@ -1148,6 +1233,8 @@ def unroll_and_extract(
 
     def _match_node_uncached(node):
         node = peel(node)
+        if node.op == "__invert__" and len(node.args) == 1 and domain != "uint_native":
+            return ("not", node.args[0])
         if domain in ("sint", "uint_native") and node.op == "BVS":
             if not node.args[0].startswith("x"):
                 raise AssertionError(f"Unexpected symbolic variable {node.args[0]}")
@@ -1156,6 +1243,8 @@ def unroll_and_extract(
             for bvs_c, cnst in (node.args, (node.args[1], node.args[0])):
                 if cnst.op == "BVV" and cnst.args[0] == sign_val and bvs_c.op == "BVS" and bvs_c.args[0].startswith("x"):
                     return ("in", int(bvs_c.args[0].split("_")[0][1:]))
+                if cnst.op == "BVV" and cnst.args[0] == top_val and bvs_c.op == "BVS" and bvs_c.args[0].startswith("x"):
+                    return ("in_not", int(bvs_c.args[0].split("_")[0][1:]))
         if domain == "float" and node.op == "__xor__" and len(node.args) == 2:
             for bvs_c, m_c in (node.args, (node.args[1], node.args[0])):
                 if bvs_c.op == "BVS" and bvs_c.args[0].startswith("x"):
@@ -1165,6 +1254,8 @@ def unroll_and_extract(
 
         if node.op == "BVV" and node.args[0] == top_val and domain != "uint_native":
             return ("top",)
+        if node.op == "BVV" and node.args[0] == sign_val and domain != "uint_native":
+            return ("top_not",)
 
         if node.op == "If":
             cond, t, f = node.args
@@ -1234,34 +1325,72 @@ def unroll_and_extract(
                             if dm[0] == dual_op and {id(dm[1]), id(dm[2])} == {id(bm[1]), id(bm[2])}:
                                 return (out_t if t_bag == side_bag else out_f, peer_node, bound)
 
+            # Bitwise NOT encoded as `x ^ all_ones` (e.g., SSE4.2 V128_NOT32 in descending sub-networks).
+            if ("BVV", all_ones) in full_bag:
+                rem_terms = []
+                dropped = False
+                for a in args_flat:
+                    if not dropped and a.op == "BVV" and a.args[0] == all_ones:
+                        dropped = True
+                        continue
+                    rem_terms.append(a)
+                if dropped and rem_terms:
+                    inner_n = rem_terms[0] if len(rem_terms) == 1 else claripy.BV("__xor__", tuple(rem_terms))
+                    return ("not", inner_n)
+
         raise AssertionError(
             f"{sym_name} N={n} ({domain}): unrecognized AST node op={node.op} n_args={len(node.args)}"
         )
 
     for root in outs:
-        stack = [(root, False)]
+        stack = [(root, False, False)]
         while stack:
-            node, visited = stack.pop()
-            nid = id(node)
-            if nid in memo:
+            node, neg, visited = stack.pop()
+            key = (id(node), neg)
+            if key in memo:
                 continue
             m = match_node(node)
-            if m[0] == "in":
-                memo[nid] = m[1]
-            elif m[0] == "top":
-                memo[nid] = dag.top
+            tag = m[0]
+            if tag == "not":
+                child = m[1]
+                ckey = (id(child), not neg)
+                if not visited:
+                    stack.append((node, neg, True))
+                    if ckey not in memo:
+                        stack.append((child, not neg, False))
+                else:
+                    memo[key] = memo[ckey]
+            elif tag == "in":
+                if neg:
+                    raise AssertionError(f"{sym_name} N={n} ({domain}): unpaired bitwise NOT on input x{m[1]}")
+                memo[key] = m[1]
+            elif tag == "in_not":
+                if not neg:
+                    raise AssertionError(f"{sym_name} N={n} ({domain}): unpaired inverted input x{m[1]}")
+                memo[key] = m[1]
+            elif tag == "top":
+                if neg:
+                    raise AssertionError(f"{sym_name} N={n} ({domain}): unpaired bitwise NOT on TOP sentinel")
+                memo[key] = dag.top
+            elif tag == "top_not":
+                if not neg:
+                    raise AssertionError(f"{sym_name} N={n} ({domain}): unpaired inverted TOP sentinel")
+                memo[key] = dag.top
             else:
                 op_kind, ca, cb = m
+                if neg:
+                    op_kind = "max" if op_kind == "min" else "min"
+                ka, kb = (id(ca), neg), (id(cb), neg)
                 if not visited:
-                    stack.append((node, True))
-                    if id(ca) not in memo:
-                        stack.append((ca, False))
-                    if id(cb) not in memo:
-                        stack.append((cb, False))
+                    stack.append((node, neg, True))
+                    if ka not in memo:
+                        stack.append((ca, neg, False))
+                    if kb not in memo:
+                        stack.append((cb, neg, False))
                 else:
-                    memo[nid] = dag.op(op_kind, memo[id(ca)], memo[id(cb)])
+                    memo[key] = dag.op(op_kind, memo[ka], memo[kb])
 
-    return dag, [memo[id(o)] for o in outs], blocks
+    return dag, [memo[(id(o), False)] for o in outs], blocks
 
 
 def _eval_bool_dag(dag: CanonDag, outs: list[int], bv: list[z3.BoolRef]) -> list[z3.BoolRef]:
@@ -1603,7 +1732,7 @@ def _run_work_item(item: tuple[str, tuple]) -> str:
         t0 = time.time()
         bin_dag, bin_outs, blocks = unroll_and_extract(proj, sym_name, n, eb, allowed_hooks=hooks, domain=domain)
         plan_dag, plan_outs = _G_PLANS[plan_key]
-        label = f"{sym_name}_{n}" if domain != "sint" or descending else plan_key
+        label = f"{sym_name}_{n}" if domain != "sint" or descending or not plan_key.startswith(sym_name) else plan_key
         assert_exact_dag_iso(label, bin_dag, bin_outs, plan_dag, list(reversed(plan_outs)) if descending else plan_outs)
         diff_ok = assert_diff_concrete(arch, sym_name, n, eb, domain, bin_dag, bin_outs)
         tag = "angr->Lean4" if domain == "sint" and not descending else f"angr->Lean4+{domain}"
@@ -1767,6 +1896,29 @@ def _build_work(arch_mode: str, args) -> tuple[dict[str, tuple[angr.Project, set
         ])
         work.extend(_simd_ct_targets("avx512", [("ttsort_avx512_topk_kv_f32_u32", 64, 8, 4, 4)]))
 
+    if want("sse42", args.obj_sse42):
+        projs["sse42"] = (angr.Project(args.obj_sse42, auto_load_libs=False), set())
+        if not args.fast:
+            work.append(("sort", ("sse42", "ttsort_neon_int32_1024", "ttsort_sse42_int32", 1024, 4)))
+        work.extend([
+            ("sort", ("sse42", "ttsort_neon_int32_512", "ttsort_sse42_int32", 512, 4)),
+            ("sort", ("sse42", "ttsort_neon_int32_256", "ttsort_sse42_int32", 256, 4)),
+            ("sort", ("sse42", "ttsort_neon_int32_256", "ttsort_sse42_uint32", 256, 4, "uint_xor")),
+            ("sort", ("sse42", "ttsort_neon_int32_256", "ttsort_sse42_float32", 256, 4, "float")),
+            ("sort", ("sse42", "ttsort_neon_int32_256", "ttsort_sse42_uint32_down", 256, 4, "uint_xor", True)),
+            ("sort", ("sse42", "ttsort_neon_int32_256", "ttsort_sse42_float32_down", 256, 4, "float", True)),
+            ("sort", ("sse42", "ttsort_neon_int64_128", "ttsort_sse42_int64", 128, 8)),
+            ("sort", ("sse42", "ttsort_neon_int64_64", "ttsort_sse42_int64", 64, 8)),
+            ("sort", ("sse42", "ttsort_neon_int64_64", "ttsort_sse42_uint64", 64, 8, "uint_xor")),
+            ("sort", ("sse42", "ttsort_neon_int64_64", "ttsort_sse42_float64", 64, 8, "float")),
+            ("sort", ("sse42", "ttsort_neon_int64_64", "ttsort_sse42_uint64_down", 64, 8, "uint_xor", True)),
+            ("sort", ("sse42", "ttsort_neon_int64_64", "ttsort_sse42_float64_down", 64, 8, "float", True)),
+            ("topk", ("sse42", "ttsort_sse42_int32_topk", 256, 4, 8)),
+            ("topk", ("sse42", "ttsort_sse42_int64_topk", 128, 8, 8)),
+            ("topk_z3", ("sse42", "ttsort_neon_int64_64", "ttsort_sse42_int32_topk", 64, 4, 8)),
+            ("topk_z3", ("sse42", "ttsort_neon_int64_64", "ttsort_sse42_int64_topk", 64, 8, 8)),
+        ])
+
     if want("neon", args.obj_neon):
         projs["neon"] = (angr.Project(args.obj_neon, auto_load_libs=False), set())
         if not args.fast:
@@ -1841,8 +1993,9 @@ def _build_work(arch_mode: str, args) -> tuple[dict[str, tuple[angr.Project, set
 def main() -> int:
     global _G_PROJS, _G_PLANS, _G_DIFF_RUNNERS
     ap = argparse.ArgumentParser(description="Binary-to-Lean translation validator for ttsort")
-    ap.add_argument("--arch", choices=("avx2", "avx512", "neon", "portable", "all"), default="all")
+    ap.add_argument("--arch", choices=("sse42", "avx2", "avx512", "neon", "portable", "all"), default="all")
     ap.add_argument("--obj", default="build/ttsort_avx2.o")
+    ap.add_argument("--obj-sse42", default="build/ttsort_sse42.o")
     ap.add_argument("--obj-avx512", default="build/ttsort_avx512.o")
     ap.add_argument("--obj-neon", default="build/ttsort_neon.o")
     ap.add_argument("--obj-portable", default="build/ttsort_portable.o")
@@ -1881,7 +2034,10 @@ def main() -> int:
 
     work.sort(key=_work_priority)
 
-    arch_objs = {"avx2": args.obj, "avx512": args.obj_avx512, "neon": args.obj_neon, "portable": args.obj_portable}
+    arch_objs = {
+        "sse42": args.obj_sse42, "avx2": args.obj, "avx512": args.obj_avx512,
+        "neon": args.obj_neon, "portable": args.obj_portable,
+    }
     syms_by_arch: dict[str, list[tuple[str, int, bool]]] = {a: [] for a in projs}
     for kind, spec in work:
         if kind in ("sort", "sort_z3"):
@@ -1900,7 +2056,11 @@ def main() -> int:
                 diff_runners[arch] = None
                 diff_skipped.append(f"{arch} (missing {args.obj})")
                 continue
-            extra = [args.obj] if arch == "avx512" else []
+            if arch == "sse42" and not pathlib.Path(args.obj_portable).is_file():
+                diff_runners[arch] = None
+                diff_skipped.append(f"{arch} (missing {args.obj_portable})")
+                continue
+            extra = [args.obj] if arch == "avx512" else ([args.obj_portable] if arch == "sse42" else [])
             runner, reason = _build_diff_runner(arch, arch_objs[arch], syms_by_arch[arch], td_path, extra_objs=extra)
             diff_runners[arch] = runner
             if runner is None:

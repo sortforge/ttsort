@@ -8,7 +8,7 @@
 
 [Website](https://sortforge.github.io/ttsort/) | [Benchmarks](bench/) | [C API](include/ttsort.h) | [Rust](rust/) | [Proofs](proofs/) | [Security](SECURITY.md) | [SortForge](https://sortforge.github.io/)
 
-ttsort is a zero-dependency C99 and no_std Rust library for sorting, selecting, and compacting numeric arrays in constant time. It dispatches at runtime across AVX-512, AVX2, ARM64 NEON, and portable C99.
+ttsort is a library for sorting, selecting, and compacting numeric arrays in constant time. It ships as zero-dependency C99 with no_std Rust and Zig bindings. It dispatches at runtime across x86-64 (AVX-512, AVX2, SSE4.2), ARM64 (SVE, NEON), RISC-V (RVV 1.0), WebAssembly SIMD128, and portable C99.
 
 ## Benchmarks
 
@@ -19,7 +19,7 @@ ttsort is a zero-dependency C99 and no_std Rust library for sorting, selecting, 
 
 All numbers are single-process interleaved medians against [eBACS / SUPERCOP 2026](https://bench.cr.yp.to/supercop.html) and [sort-research-rs](https://github.com/Voultapher/sort-research-rs).
 
-On 32- and 64-bit integer sorts, ttsort matches or beats djbsort across all three SIMD targets. On random inputs, it also beats non-constant-time Google vqsort and Intel x86-simd-sort up to 16K elements. Past 16K-64K elements, single-threaded O(n log^2 n) networks fall behind data-dependent quicksort and radix sorts. [Full results and methodology](bench/).
+On 32- and 64-bit integer sorts, ttsort matches or beats djbsort across AVX-512, AVX2, and ARM64 NEON. On random inputs, it also beats non-constant-time Google vqsort and Intel x86-simd-sort up to 16K elements. Past 16K-64K elements, single-threaded O(n log^2 n) networks fall behind data-dependent quicksort and radix sorts. [Full results and methodology](bench/).
 
 ## Scope
 
@@ -42,6 +42,13 @@ ttsort_int32_topk(data, n, k, out);
 ```rust
 ttsort::sort(&mut xs);
 ttsort::topk(&xs, &mut out);
+```
+
+```zig
+const ttsort = @import("ttsort");
+
+ttsort.sort(i32, xs);
+ttsort.topk(i32, xs, out);
 ```
 
 ## Verification

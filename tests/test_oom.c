@@ -65,6 +65,30 @@ static void check_perm_u64(const uint64_t *keys, const uint64_t *sorted,
     free(seen);
 }
 
+static void check_perm_f32(const float *keys, const float *sorted,
+                           const uint64_t *idx, long long n, long long k, int desc, const char *ctx) {
+    uint8_t *seen = (uint8_t *)xmalloc((size_t)n, ctx);
+    memset(seen, 0, (size_t)n);
+    for (long long j = 0; j < k; j++) {
+        float want = desc ? sorted[n - 1 - j] : sorted[j];
+        if (idx[j] >= (uint64_t)n || seen[idx[j]] || memcmp(&keys[idx[j]], &want, sizeof want) != 0) fail(ctx);
+        seen[idx[j]] = 1;
+    }
+    free(seen);
+}
+
+static void check_perm_f64(const double *keys, const double *sorted,
+                           const uint64_t *idx, long long n, long long k, int desc, const char *ctx) {
+    uint8_t *seen = (uint8_t *)xmalloc((size_t)n, ctx);
+    memset(seen, 0, (size_t)n);
+    for (long long j = 0; j < k; j++) {
+        double want = desc ? sorted[n - 1 - j] : sorted[j];
+        if (idx[j] >= (uint64_t)n || seen[idx[j]] || memcmp(&keys[idx[j]], &want, sizeof want) != 0) fail(ctx);
+        seen[idx[j]] = 1;
+    }
+    free(seen);
+}
+
 static void check_oom_suite(void) {
     const int is_avx2 = strcmp(ttsort_backend_name(), "avx2") == 0;
 
@@ -159,6 +183,21 @@ static void check_oom_suite(void) {
         b = oom_hits; oom_active = 1; ttsort_portable_int32_topk(a32, n2, k, o32); oom_active = 0;
         expect_oom(b, "portable i32 topk n2 did not hit malloc");
         if (memcmp(o32, r32_2, (size_t)k * sizeof(int32_t)) != 0) fail("portable i32 topk n2 OOM");
+#ifdef TTSORT_ENABLE_SSE42
+        if (strcmp(ttsort_backend_name(), "avx2") == 0 || strcmp(ttsort_backend_name(), "avx512") == 0) {
+            b = oom_hits; oom_active = 1; ttsort_sse42_int32_topk(a32, n1, k, o32); oom_active = 0;
+            expect_oom(b, "sse42 i32 topk n1 did not hit malloc");
+            if (memcmp(o32, r32_1, (size_t)k * sizeof(int32_t)) != 0) fail("sse42 i32 topk n1 OOM");
+
+            b = oom_hits; oom_active = 1; ttsort_sse42_int32_topk(a32, n2, k, o32); oom_active = 0;
+            expect_oom(b, "sse42 i32 topk n2 did not hit malloc");
+            if (memcmp(o32, r32_2, (size_t)k * sizeof(int32_t)) != 0) fail("sse42 i32 topk n2 OOM");
+
+            b = oom_hits; oom_active = 1; ttsort_sse42_int64_topk(a64, n2, k, o64); oom_active = 0;
+            expect_oom(b, "sse42 i64 topk n2 did not hit malloc");
+            if (memcmp(o64, r64_2, (size_t)k * sizeof(int64_t)) != 0) fail("sse42 i64 topk n2 OOM");
+        }
+#endif
 
         free(a32); free(r32_1); free(r32_2); free(o32);
         free(f32); free(rf32_1); free(rf32_2); free(of32);
@@ -227,6 +266,85 @@ static void check_oom_suite(void) {
         b = oom_hits; oom_active = 1; ttsort_portable_argsort_i32(i32, n, ov64, 0, NULL, 0u); oom_active = 0;
         expect_oom(b, "portable argsort did not hit malloc");
         check_perm_i32(i32, ri32, ov64, n, n, "portable argsort OOM");
+
+        b = oom_hits; oom_active = 1; ttsort_portable_topk_kv_u64_u64(u64, v64, n, k, ou64, ov64, 0, NULL, 0u); oom_active = 0;
+        expect_oom(b, "portable topk_kv_u64 did not hit malloc");
+        if (memcmp(ou64, ru64, (size_t)k * sizeof(uint64_t)) != 0) fail("portable topk_kv_u64 keys OOM");
+        check_perm_u64(u64, ru64, ov64, n, k, "portable topk_kv_u64 payloads OOM");
+
+        b = oom_hits; oom_active = 1; ttsort_portable_argtopk_u64(u64, n, k, ov64, 0, NULL, 0u); oom_active = 0;
+        expect_oom(b, "portable argtopk_u64 did not hit malloc");
+        check_perm_u64(u64, ru64, ov64, n, k, "portable argtopk_u64 OOM");
+
+        b = oom_hits; oom_active = 1; ttsort_portable_argsort_u64(u64, n, ov64, 0, NULL, 0u); oom_active = 0;
+        expect_oom(b, "portable argsort_u64 did not hit malloc");
+        check_perm_u64(u64, ru64, ov64, n, n, "portable argsort_u64 OOM");
+
+        float *pf32 = (float *)xmalloc((size_t)n * sizeof *pf32, "setup kv f32");
+        float *rpf32 = (float *)xmalloc((size_t)n * sizeof *rpf32, "setup kv f32");
+        float *opf32 = (float *)xmalloc((size_t)k * sizeof *opf32, "setup kv f32");
+        double *pf64 = (double *)xmalloc((size_t)n * sizeof *pf64, "setup kv f64");
+        double *rpf64 = (double *)xmalloc((size_t)n * sizeof *rpf64, "setup kv f64");
+        double *opf64 = (double *)xmalloc((size_t)k * sizeof *opf64, "setup kv f64");
+        for (long long i = 0; i < n; i++) {
+            pf32[i] = rpf32[i] = (float)(i32[i] % 10000) * 0.25f;
+            pf64[i] = rpf64[i] = (double)(i32[i] % 10000) * 0.25;
+        }
+        ttsort_float32(rpf32, n);
+        ttsort_float64(rpf64, n);
+        b = oom_hits; oom_active = 1; ttsort_portable_topk_kv_f32_u64(pf32, v64, n, k, opf32, ov64, 0, NULL, 0u); oom_active = 0;
+        expect_oom(b, "portable topk_kv_f32_u64 did not hit malloc");
+        if (memcmp(opf32, rpf32, (size_t)k * sizeof(float)) != 0) fail("portable topk_kv_f32_u64 OOM");
+        check_perm_f32(pf32, rpf32, ov64, n, k, 0, "portable topk_kv_f32_u64 payloads OOM");
+        b = oom_hits; oom_active = 1; ttsort_portable_topk_kv_f64_u64(pf64, v64, n, k, opf64, ov64, 0, NULL, 0u); oom_active = 0;
+        expect_oom(b, "portable topk_kv_f64_u64 did not hit malloc");
+        if (memcmp(opf64, rpf64, (size_t)k * sizeof(double)) != 0) fail("portable topk_kv_f64_u64 OOM");
+        check_perm_f64(pf64, rpf64, ov64, n, k, 0, "portable topk_kv_f64_u64 payloads OOM");
+
+        b = oom_hits; oom_active = 1; ttsort_portable_topk_kv_f32_u32(pf32, v32, n, k, opf32, ov32, 1, NULL, 0u); oom_active = 0;
+        expect_oom(b, "portable topk_kv_f32_u32 did not hit malloc");
+        for (long long j = 0; j < k; j++) {
+            if (memcmp(&opf32[j], &rpf32[n - 1 - j], sizeof(float)) != 0) fail("portable topk_kv_f32_u32 keys OOM");
+            ov32_as64[j] = (uint64_t)ov32[j];
+        }
+        check_perm_f32(pf32, rpf32, ov32_as64, n, k, 1, "portable topk_kv_f32_u32 payloads OOM");
+
+        b = oom_hits; oom_active = 1; ttsort_portable_argtopk_i32(i32, n, k, ov64, 0, NULL, 0u); oom_active = 0;
+        expect_oom(b, "portable argtopk_i32 did not hit malloc");
+        check_perm_i32(i32, ri32, ov64, n, k, "portable argtopk_i32 OOM");
+
+        b = oom_hits; oom_active = 1; ttsort_portable_argtopk_f64(pf64, n, k, ov64, 1, NULL, 0u); oom_active = 0;
+        expect_oom(b, "portable argtopk_f64 did not hit malloc");
+        check_perm_f64(pf64, rpf64, ov64, n, k, 1, "portable argtopk_f64 OOM");
+
+        /* Non-OOM heap and caller-scratch paths for portable topk_kv / argsort. */
+        size_t psc_b = ttsort_topk_scratch_bytes(k, TTSORT_TOPK_KV_64_ELEM_BYTES);
+        size_t asc_b = ttsort_argsort_scratch_bytes(n, sizeof(double));
+        void *psc = xmalloc(psc_b > asc_b ? psc_b : asc_b, "setup portable scratch");
+        ttsort_portable_topk_kv_i32_u32(i32, v32, n, k, oi32, ov32, 0, NULL, 0u);
+        if (memcmp(oi32, ri32, (size_t)k * sizeof(int32_t)) != 0) fail("portable topk_kv heap");
+        ttsort_portable_topk_kv_i32_u32(i32, v32, n, k, oi32, ov32, 1, psc, psc_b);
+        for (long long j = 0; j < k; j++) if (oi32[j] != ri32[n - 1 - j]) fail("portable topk_kv scratch");
+        ttsort_portable_topk_kv_u64_u64(u64, v64, n, k, ou64, ov64, 0, NULL, 0u);
+        if (memcmp(ou64, ru64, (size_t)k * sizeof(uint64_t)) != 0) fail("portable topk_kv_u64 heap");
+        ttsort_portable_topk_kv_u64_u64(u64, v64, n, k, ou64, ov64, 1, psc, psc_b);
+        for (long long j = 0; j < k; j++) if (ou64[j] != ru64[n - 1 - j]) fail("portable topk_kv_u64 scratch");
+        ttsort_portable_argsort_i32(i32, n, ov64, 0, NULL, 0u);
+        check_perm_i32(i32, ri32, ov64, n, n, "portable argsort_i32 heap");
+        ttsort_portable_argsort_i32(i32, n, ov64, 1, psc, asc_b);
+        for (long long j = 0; j < n; j++) if (ov64[j] >= (uint64_t)n || i32[ov64[j]] != ri32[n - 1 - j]) fail("portable argsort_i32 scratch desc");
+        ttsort_portable_argsort_u32((const uint32_t *)i32, n, ov64, 1, psc, asc_b);
+        ttsort_portable_argsort_f32(pf32, n, ov64, 1, NULL, 0u);
+        check_perm_f32(pf32, rpf32, ov64, n, n, 1, "portable argsort_f32 heap desc");
+        ttsort_portable_argsort_i64((const int64_t *)u64, n, ov64, 1, psc, asc_b);
+        ttsort_portable_argsort_u64(u64, n, ov64, 0, NULL, 0u);
+        check_perm_u64(u64, ru64, ov64, n, n, "portable argsort_u64 heap");
+        ttsort_portable_argsort_f64(pf64, n, ov64, 1, psc, asc_b);
+        check_perm_f64(pf64, rpf64, ov64, n, n, 1, "portable argsort_f64 scratch desc");
+        free(psc);
+
+        free(pf32); free(rpf32); free(opf32);
+        free(pf64); free(rpf64); free(opf64);
 
         free(i32); free(ri32); free(oi32); free(v32); free(ov32);
         free(u64); free(ru64); free(ou64); free(v64); free(ov64); free(ov32_as64);

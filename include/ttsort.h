@@ -44,7 +44,7 @@
 extern "C" {
 #endif
 
-/* Active backend name: avx512, avx2, neon, or portable. */
+/* Active backend name: avx512, avx2, sse42, sve, neon, rvv, wasm128, or portable. */
 TTSORT_API const char *ttsort_backend_name(void);
 
 /*

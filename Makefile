@@ -4,8 +4,11 @@ VERSION := 0.1.0
 CFLAGS  ?= -O3 -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -Iinclude -Isrc
 HDRS    := include/ttsort.h src/ttsort_internal.h src/ttsort_vpm.inc src/ttsort_merge.inc \
            src/ttsort_topk.inc src/ttsort_topk_vec.inc src/ttsort_compact.inc \
-           src/ttsort_select.inc src/ttsort_kv.inc src/ttsort_16.inc src/ttsort_128.inc
+           src/ttsort_select.inc src/ttsort_kv.inc src/ttsort_16.inc src/ttsort_128.inc \
+           src/ttsort_pub_sort.inc src/ttsort_vec128.inc src/ttsort_vla_core.inc src/ttsort_vla.inc
 UNAME_M := $(shell uname -m)
+UNAME_S := $(shell uname -s)
+TARGET_ARCH ?= $(UNAME_M)
 IS_CLANG := $(findstring clang,$(shell $(CC) --version 2>&1))
 
 ifeq ($(IS_CLANG),)
@@ -14,22 +17,41 @@ else
   STACK_WARN := -Wframe-larger-than=6144
 endif
 
-ifeq ($(filter x86_64 amd64,$(UNAME_M)),$(UNAME_M))
-  DISP_FLAGS := -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512
-  MODS       := dispatch avx2 avx512 portable
-else ifeq ($(filter aarch64 arm64,$(UNAME_M)),$(UNAME_M))
-  DISP_FLAGS := -DTTSORT_ENABLE_NEON
-  MODS       := dispatch neon portable
+ifeq ($(filter x86_64 amd64,$(TARGET_ARCH)),$(TARGET_ARCH))
+  DISP_FLAGS := -DTTSORT_ENABLE_SSE42 -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512
+  MODS       := dispatch sse42 avx2 avx512 portable
+else ifeq ($(filter aarch64 arm64,$(TARGET_ARCH)),$(TARGET_ARCH))
+  ifeq ($(UNAME_S),Linux)
+    DISP_FLAGS := -DTTSORT_ENABLE_NEON -DTTSORT_ENABLE_SVE
+    MODS       := dispatch neon sve portable
+  else
+    DISP_FLAGS := -DTTSORT_ENABLE_NEON
+    MODS       := dispatch neon portable
+  endif
+else ifeq ($(TARGET_ARCH),riscv64)
+  DISP_FLAGS := -march=rv64gc -DTTSORT_ENABLE_RVV
+  MODS       := dispatch rvv portable
+else ifeq ($(filter wasm32 wasm32-wasi,$(TARGET_ARCH)),$(TARGET_ARCH))
+  DISP_FLAGS := -msimd128 -DTTSORT_ENABLE_WASM128
+  MODS       := dispatch wasm128 portable
 else
   DISP_FLAGS :=
   MODS       := dispatch portable
 endif
 
 FLAGS_dispatch := $(DISP_FLAGS)
+FLAGS_sse42    := -msse4.2 -DTTSORT_ENABLE_SSE42
 FLAGS_avx2     := -mavx2 -DTTSORT_ENABLE_AVX2
 FLAGS_avx512   := -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512
 FLAGS_neon     := -DTTSORT_ENABLE_NEON
-FLAGS_portable :=
+FLAGS_sve      := -march=armv8-a+sve -DTTSORT_ENABLE_SVE
+FLAGS_rvv      := -march=rv64gcv -DTTSORT_ENABLE_RVV
+FLAGS_wasm128  := -msimd128 -DTTSORT_ENABLE_WASM128
+ifeq ($(TARGET_ARCH),riscv64)
+  FLAGS_portable := -march=rv64gc
+else
+  FLAGS_portable :=
+endif
 
 OBJS         := $(addprefix build/ttsort_,$(addsuffix .o,$(MODS)))
 SAN_CFLAGS   := -O1 -g -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -fsanitize=undefined,address -fno-omit-frame-pointer -Iinclude -Isrc
@@ -56,7 +78,7 @@ $(foreach m,$(MODS),$(eval $(call GEN_OBJ_RULE,san,$(m),SAN_CFLAGS)))
 $(foreach m,$(MODS),$(eval $(call GEN_OBJ_RULE,noalloc,$(m),NOALLOC_CFLAGS)))
 
 build/libttsort.a: $(OBJS)
-	$(AR) rcs $@ $(OBJS)
+	rm -f $@ && $(AR) rcs $@ $(OBJS)
 
 build/test_ttsort: tests/test_ttsort.c build/libttsort.a
 	$(CC) $(CFLAGS) $(DISP_FLAGS) tests/test_ttsort.c build/libttsort.a -lm -o $@
@@ -90,7 +112,7 @@ test-san: build/test_san
 	./build/test_san
 
 build/libttsort_noalloc.a: $(NOALLOC_OBJS)
-	$(AR) rcs $@ $(NOALLOC_OBJS)
+	rm -f $@ && $(AR) rcs $@ $(NOALLOC_OBJS)
 
 build/test_ttsort_noalloc: tests/test_ttsort.c build/libttsort_noalloc.a
 	$(CC) $(CFLAGS) $(DISP_FLAGS) tests/test_ttsort.c build/libttsort_noalloc.a -lm -o $@
