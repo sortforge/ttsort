@@ -517,6 +517,9 @@ TTSORT_DEF_SMALL(ttsort_sort_small64, int64_t, ttsort_ct_minmax64)
     TTSORT_DECL_AUX(B)
 
 TTSORT_DECL_BACKEND(portable);
+#ifdef TTSORT_ENABLE_SSE42
+TTSORT_DECL_BACKEND(sse42);
+#endif
 #ifdef TTSORT_ENABLE_AVX2
 TTSORT_DECL_BACKEND(avx2);
 #endif

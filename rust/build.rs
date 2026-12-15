@@ -18,6 +18,7 @@ const SOURCES: &[&str] = &[
     "src/ttsort_pub_sort.inc",
     "src/ttsort_vec128.inc",
     "src/ttsort_dispatch.c",
+    "src/ttsort_sse42.c",
     "src/ttsort_avx2.c",
     "src/ttsort_avx512.c",
     "src/ttsort_neon.c",
@@ -43,6 +44,43 @@ fn base_build(root: &Path, is_msvc: bool, no_alloc: bool) -> cc::Build {
     b
 }
 
+fn compile_x86_backends(root: &Path, is_msvc: bool, no_alloc: bool) {
+    let mut avx512 = base_build(root, is_msvc, no_alloc);
+    avx512
+        .file(root.join("src/ttsort_avx512.c"))
+        .define("TTSORT_ENABLE_AVX2", None)
+        .define("TTSORT_ENABLE_AVX512", None);
+    if is_msvc {
+        avx512.flag("/arch:AVX512");
+    } else {
+        avx512
+            .flag("-mavx512f")
+            .flag("-mavx512vl")
+            .flag("-mavx512dq")
+            .flag("-mavx512bw");
+    }
+    avx512.compile("ttsort_avx512");
+
+    let mut avx2 = base_build(root, is_msvc, no_alloc);
+    avx2.file(root.join("src/ttsort_avx2.c"))
+        .define("TTSORT_ENABLE_AVX2", None);
+    if is_msvc {
+        avx2.flag("/arch:AVX2");
+    } else {
+        avx2.flag("-mavx2");
+    }
+    avx2.compile("ttsort_avx2");
+
+    let mut sse42 = base_build(root, is_msvc, no_alloc);
+    sse42
+        .file(root.join("src/ttsort_sse42.c"))
+        .define("TTSORT_ENABLE_SSE42", None);
+    if !is_msvc {
+        sse42.flag("-msse4.2");
+    }
+    sse42.compile("ttsort_sse42");
+}
+
 fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
@@ -58,11 +96,12 @@ fn main() {
         println!("cargo:rerun-if-changed={}", root.join(rel).display());
     }
 
-    // Acyclic archive order: dispatch -> avx512 -> avx2 / neon -> portable.
+    // Acyclic archive order: dispatch -> ISA backends -> portable.
     let mut dispatch = base_build(&root, is_msvc, no_alloc);
     dispatch.file(root.join("src/ttsort_dispatch.c"));
     if enable_x86_simd {
         dispatch
+            .define("TTSORT_ENABLE_SSE42", None)
             .define("TTSORT_ENABLE_AVX2", None)
             .define("TTSORT_ENABLE_AVX512", None);
     } else if enable_neon {
@@ -71,31 +110,7 @@ fn main() {
     dispatch.compile("ttsort_dispatch");
 
     if enable_x86_simd {
-        let mut avx512 = base_build(&root, is_msvc, no_alloc);
-        avx512
-            .file(root.join("src/ttsort_avx512.c"))
-            .define("TTSORT_ENABLE_AVX2", None)
-            .define("TTSORT_ENABLE_AVX512", None);
-        if is_msvc {
-            avx512.flag("/arch:AVX512");
-        } else {
-            avx512
-                .flag("-mavx512f")
-                .flag("-mavx512vl")
-                .flag("-mavx512dq")
-                .flag("-mavx512bw");
-        }
-        avx512.compile("ttsort_avx512");
-
-        let mut avx2 = base_build(&root, is_msvc, no_alloc);
-        avx2.file(root.join("src/ttsort_avx2.c"))
-            .define("TTSORT_ENABLE_AVX2", None);
-        if is_msvc {
-            avx2.flag("/arch:AVX2");
-        } else {
-            avx2.flag("-mavx2");
-        }
-        avx2.compile("ttsort_avx2");
+        compile_x86_backends(&root, is_msvc, no_alloc);
     } else if enable_neon {
         let mut neon = base_build(&root, is_msvc, no_alloc);
         neon.file(root.join("src/ttsort_neon.c"))

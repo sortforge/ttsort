@@ -51,9 +51,12 @@ if(NOT MSVC)
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    target_sources(ttsort PRIVATE src/ttsort_avx2.c src/ttsort_avx512.c)
+    target_sources(ttsort PRIVATE src/ttsort_sse42.c src/ttsort_avx2.c src/ttsort_avx512.c)
     set_source_files_properties(src/ttsort_dispatch.c PROPERTIES
-        COMPILE_DEFINITIONS "TTSORT_ENABLE_AVX2;TTSORT_ENABLE_AVX512"
+        COMPILE_DEFINITIONS "TTSORT_ENABLE_SSE42;TTSORT_ENABLE_AVX2;TTSORT_ENABLE_AVX512"
+    )
+    set_source_files_properties(src/ttsort_sse42.c PROPERTIES
+        COMPILE_DEFINITIONS "TTSORT_ENABLE_SSE42"
     )
     set_source_files_properties(src/ttsort_avx2.c PROPERTIES
         COMPILE_DEFINITIONS "TTSORT_ENABLE_AVX2"
@@ -65,6 +68,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
         set_source_files_properties(src/ttsort_avx2.c PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
         set_source_files_properties(src/ttsort_avx512.c PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
     else()
+        set_source_files_properties(src/ttsort_sse42.c PROPERTIES COMPILE_OPTIONS "-msse4.2")
         set_source_files_properties(src/ttsort_avx2.c PROPERTIES COMPILE_OPTIONS "-mavx2")
         set_source_files_properties(src/ttsort_avx512.c PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512vl;-mavx512dq;-mavx512bw")
     endif()

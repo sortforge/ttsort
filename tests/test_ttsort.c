@@ -1,4 +1,7 @@
 /* Correctness, IEEE-754, differential, and dudect timing tests for ttsort. */
+#if !defined(_POSIX_C_SOURCE) && !defined(_WIN32) && !defined(__APPLE__)
+#define _POSIX_C_SOURCE 199309L
+#endif
 #include "ttsort.h"
 #ifndef TTSORT_SHARED
 #include "ttsort_internal.h"
@@ -85,6 +88,16 @@ static void check_i32_size(long long n, int diff_portable) {
             if (n > 0 && memcmp(c, b, (size_t)n * sizeof(int32_t)) != 0) fail("avx2 direct i32", n);
         }
 #endif
+#if defined(TTSORT_ENABLE_SSE42)
+        if (strcmp(ttsort_backend_name(), "avx512") == 0 ||
+            strcmp(ttsort_backend_name(), "avx2") == 0) {
+            for (long long i = 0; i < n; i++) c[i] = (int32_t)xorshift64();
+            memcpy(b, c, (size_t)n * sizeof(int32_t));
+            ttsort_sse42_int32(c, n);
+            qsort(b, (size_t)n, sizeof(int32_t), cmp_i32_asc);
+            if (n > 0 && memcmp(c, b, (size_t)n * sizeof(int32_t)) != 0) fail("sse42 direct i32", n);
+        }
+#endif
 #endif
     }
 
@@ -130,6 +143,16 @@ static void check_i64_size(long long n, int diff_portable) {
             ttsort_avx2_int64(c, n);
             qsort(b, (size_t)n, sizeof(int64_t), cmp_i64_asc);
             if (n > 0 && memcmp(c, b, (size_t)n * sizeof(int64_t)) != 0) fail("avx2 direct i64", n);
+        }
+#endif
+#if defined(TTSORT_ENABLE_SSE42)
+        if (strcmp(ttsort_backend_name(), "avx512") == 0 ||
+            strcmp(ttsort_backend_name(), "avx2") == 0) {
+            for (long long i = 0; i < n; i++) c[i] = (int64_t)xorshift64();
+            memcpy(b, c, (size_t)n * sizeof(int64_t));
+            ttsort_sse42_int64(c, n);
+            qsort(b, (size_t)n, sizeof(int64_t), cmp_i64_asc);
+            if (n > 0 && memcmp(c, b, (size_t)n * sizeof(int64_t)) != 0) fail("sse42 direct i64", n);
         }
 #endif
 #endif
@@ -1269,6 +1292,11 @@ static void check_large_thresholds(void) {
             ttsort_int64_select(s64, 4, 99) != 30 || ttsort_int64_select(s64, 4, -3) != -5 ||
             ttsort_uint64_select(su64, 4, 99) != 30ULL || ttsort_float64_select(sf64, 4, 99) != 3.0)
             fail("select clamp", 4);
+        /* Public descending no-op edge cases (n <= 1). */
+        ttsort_uint32_down(NULL, 0); ttsort_uint32_down(su32, 1);
+        ttsort_float32_down(NULL, 0); ttsort_float32_down(sf32, 1);
+        ttsort_uint64_down(NULL, 0); ttsort_uint64_down(su64, 1);
+        ttsort_float64_down(NULL, 0); ttsort_float64_down(sf64, 1);
     }
 
     /* Uncached compaction (size > 8192) + aligned/unaligned compact_bytes 4B/8B/12B exact payload oracle. */
@@ -1453,13 +1481,13 @@ static void check_large_thresholds(void) {
 #ifndef TTSORT_SHARED
 #define CHECK_BACKEND_SUITE(B) do { \
     const long long bn = 135; \
-    int16_t a16[135], r16[135]; uint16_t u16[135], ru16[135]; \
-    int32_t a32[135], r32[135], o32[135]; uint32_t u32[135], ru32[135], ou32[135], v32[135], ov32[135]; \
-    float f32[135], rf32[135], of32[135]; \
-    int64_t a64[135], r64[135], o64[135]; uint64_t u64[135], ru64[135], ou64[135], v64[135], ov64[135]; \
-    double f64[135], rf64[135], of64[135]; \
-    ttsort_i128_t i128[135], ri128[135]; ttsort_u128_t u128[135], ru128[135]; \
-    uint8_t marks[135]; uint8_t recs[135 * 16]; uint8_t rrecs[135 * 16]; \
+    static int16_t a16[135], r16[135]; static uint16_t u16[135], ru16[135]; \
+    static int32_t a32[135], r32[135], o32[135]; static uint32_t u32[135], ru32[135], ou32[135], v32[135], ov32[135]; \
+    static float f32[135], rf32[135], of32[135]; \
+    static int64_t a64[135], r64[135], o64[135]; static uint64_t u64[135], ru64[135], ou64[135], v64[135], ov64[135]; \
+    static double f64[135], rf64[135], of64[135]; \
+    static ttsort_i128_t i128[135], ri128[135]; static ttsort_u128_t u128[135], ru128[135]; \
+    static uint8_t marks[135]; static uint8_t recs[135 * 16]; static uint8_t rrecs[135 * 16]; \
     for (long long i = 0; i < bn; i++) { \
         uint64_t r0 = xorshift64(), r1 = xorshift64(); \
         a16[i] = r16[i] = (int16_t)r0; u16[i] = ru16[i] = (uint16_t)r1; \
@@ -1613,7 +1641,7 @@ static void check_large_thresholds(void) {
         if (a32[i - 1] < a32[i] || u32[i - 1] < u32[i] || a64[i - 1] < a64[i] || u64[i - 1] < u64[i]) \
             fail(#B " kv order", bn); \
     } \
-    { uint8_t bsc[8192]; uint8_t btiny[16]; \
+    { static uint8_t bsc[8192]; static uint8_t btiny[16]; \
       long long bks[2] = { 8, 65 }; \
       for (int ki = 0; ki < 2; ki++) { long long k = bks[ki]; \
         void *sp = (ki == 1) ? (void *)(bsc + 1) : NULL; size_t sb = (ki == 1) ? (sizeof(bsc) - 1u) : 0u; \
@@ -1656,9 +1684,9 @@ static void check_large_thresholds(void) {
       ttsort_##B##_argsort_u64(u64, 0, ov64, 0, NULL, 0u); \
       ttsort_##B##_argsort_u64(u64, 1, ov64, 0, NULL, 0u); \
       /* Large k=257 on n=300 to hit pk32/u64 in-place fallback under noalloc + streaming scratch wipe */ \
-      int32_t bi32[300], bo32[257]; uint32_t bv32[300], bov32[257]; \
-      uint64_t bu64[300], bou64[257], bv64[300], bov64[257]; \
-      double bf64[300], bof64[257]; \
+      static int32_t bi32[300], bo32[257]; static uint32_t bv32[300], bov32[257]; \
+      static uint64_t bu64[300], bou64[257], bv64[300], bov64[257], bas64[300]; \
+      static double bf64[300], bof64[257]; \
       for (int i = 0; i < 300; i++) { \
         bi32[i] = (int32_t)(300 - i); bv32[i] = (uint32_t)i; \
         bu64[i] = (uint64_t)(300 - i); bv64[i] = (uint64_t)i; \
@@ -1671,6 +1699,10 @@ static void check_large_thresholds(void) {
       ttsort_##B##_topk_kv_f64_u64(bf64, bv64, 300, 65, bof64, bov64, 0, NULL, 0u); \
       ttsort_##B##_argtopk_u64(bu64, 300, 65, bov64, 0, NULL, 0u); \
       ttsort_##B##_argtopk_f64(bf64, 300, 65, bov64, 0, NULL, 0u); \
+      ttsort_##B##_argsort_i32(bi32, 300, bas64, 0, NULL, 0u); \
+      if (bi32[bas64[0]] != 1 || bi32[bas64[299]] != 300) fail(#B " large argsort_i32", 300); \
+      ttsort_##B##_argsort_u64(bu64, 300, bas64, 1, NULL, 0u); \
+      if (bu64[bas64[0]] != 300ULL || bu64[bas64[299]] != 1ULL) fail(#B " large argsort_u64", 300); \
       if (bo32[0] != 1 || bou64[0] != 1ULL || bu64[bov64[0]] != 1ULL) fail(#B " large-k kv", 257); \
       for (int dir = 0; dir <= 1; dir++) { \
         void *sp = dir ? (void *)bsc : NULL; size_t sb = dir ? sizeof(bsc) : 0u; \

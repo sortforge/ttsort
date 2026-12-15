@@ -1,4 +1,4 @@
-/* Runtime ISA dispatch across AVX-512, AVX2, NEON, and portable C99. */
+/* Runtime ISA dispatch across AVX-512, AVX2, SSE4.2, NEON, and portable C99. */
 #include "ttsort_internal.h"
 
 struct ttsort_vtable {
@@ -125,6 +125,9 @@ struct ttsort_vtable {
 #define MAKE_VTABLE_FULL(NAME, B) MAKE_VTABLE(NAME, B, B, B, B, B, B, B)
 
 static const struct ttsort_vtable vt_portable = MAKE_VTABLE_FULL("portable", portable);
+#ifdef TTSORT_ENABLE_SSE42
+static const struct ttsort_vtable vt_sse42 = MAKE_VTABLE_FULL("sse42", sse42);
+#endif
 #ifdef TTSORT_ENABLE_AVX2
 static const struct ttsort_vtable vt_avx2 = MAKE_VTABLE_FULL("avx2", avx2);
 #endif
@@ -144,7 +147,7 @@ static void (*ttsort_fn_int64)(int64_t *, long long) = ttsort_init_int64;
 
 #if (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)) && \
     (defined(__GNUC__) || defined(__clang__))
-#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
+#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2) || defined(TTSORT_ENABLE_SSE42)
 static inline void ttsort_x86_cpuid(uint32_t leaf, uint32_t subleaf,
                                     uint32_t *eax, uint32_t *ebx,
                                     uint32_t *ecx, uint32_t *edx) {
@@ -152,6 +155,8 @@ static inline void ttsort_x86_cpuid(uint32_t leaf, uint32_t subleaf,
             : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
             : "a"(leaf), "c"(subleaf));
 }
+#endif
+#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
 static inline uint64_t ttsort_x86_xgetbv0(void) {
     uint32_t lo, hi;
     __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0u));
@@ -163,12 +168,16 @@ static inline uint64_t ttsort_x86_xgetbv0(void) {
 static const struct ttsort_vtable *ttsort_detect(void) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)
 #if defined(__GNUC__) || defined(__clang__)
-#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
+#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2) || defined(TTSORT_ENABLE_SSE42)
     uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
     ttsort_x86_cpuid(0u, 0u, &eax, &ebx, &ecx, &edx);
     uint32_t max_leaf = eax;
     if (max_leaf >= 1u) {
         ttsort_x86_cpuid(1u, 0u, &eax, &ebx, &ecx, &edx);
+#ifdef TTSORT_ENABLE_SSE42
+        int has_sse42 = (ecx & (1u << 20)) != 0u;
+#endif
+#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
         int has_osxsave = (ecx & (1u << 27)) != 0u;
         int has_avx = (ecx & (1u << 28)) != 0u;
         if (max_leaf >= 7u && has_osxsave && has_avx) {
@@ -184,15 +193,23 @@ static const struct ttsort_vtable *ttsort_detect(void) {
             }
 #endif
         }
+#endif
+#ifdef TTSORT_ENABLE_SSE42
+        if (has_sse42) return &vt_sse42;
+#endif
     }
 #endif
 #elif defined(_MSC_VER)
-#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
+#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2) || defined(TTSORT_ENABLE_SSE42)
     int cpu_info[4] = {0, 0, 0, 0};
     __cpuid(cpu_info, 0);
     int max_leaf = cpu_info[0];
     if (max_leaf >= 1) {
         __cpuid(cpu_info, 1);
+#ifdef TTSORT_ENABLE_SSE42
+        int has_sse42 = (cpu_info[2] & (1 << 20)) != 0;
+#endif
+#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
         int has_osxsave = (cpu_info[2] & (1 << 27)) != 0;
         int has_avx = (cpu_info[2] & (1 << 28)) != 0;
         if (max_leaf >= 7 && has_osxsave && has_avx) {
@@ -208,6 +225,10 @@ static const struct ttsort_vtable *ttsort_detect(void) {
             }
 #endif
         }
+#endif
+#ifdef TTSORT_ENABLE_SSE42
+        if (has_sse42) return &vt_sse42;
+#endif
     }
 #endif
 #endif

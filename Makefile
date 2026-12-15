@@ -7,6 +7,8 @@ HDRS    := include/ttsort.h src/ttsort_internal.h src/ttsort_vpm.inc src/ttsort_
            src/ttsort_select.inc src/ttsort_kv.inc src/ttsort_16.inc src/ttsort_128.inc \
            src/ttsort_pub_sort.inc src/ttsort_vec128.inc
 UNAME_M := $(shell uname -m)
+UNAME_S := $(shell uname -s)
+TARGET_ARCH ?= $(UNAME_M)
 IS_CLANG := $(findstring clang,$(shell $(CC) --version 2>&1))
 
 ifeq ($(IS_CLANG),)
@@ -15,10 +17,10 @@ else
   STACK_WARN := -Wframe-larger-than=6144
 endif
 
-ifeq ($(filter x86_64 amd64,$(UNAME_M)),$(UNAME_M))
-  DISP_FLAGS := -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512
-  MODS       := dispatch avx2 avx512 portable
-else ifeq ($(filter aarch64 arm64,$(UNAME_M)),$(UNAME_M))
+ifeq ($(filter x86_64 amd64,$(TARGET_ARCH)),$(TARGET_ARCH))
+  DISP_FLAGS := -DTTSORT_ENABLE_SSE42 -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512
+  MODS       := dispatch sse42 avx2 avx512 portable
+else ifeq ($(filter aarch64 arm64,$(TARGET_ARCH)),$(TARGET_ARCH))
   DISP_FLAGS := -DTTSORT_ENABLE_NEON
   MODS       := dispatch neon portable
 else
@@ -27,6 +29,7 @@ else
 endif
 
 FLAGS_dispatch := $(DISP_FLAGS)
+FLAGS_sse42    := -msse4.2 -DTTSORT_ENABLE_SSE42
 FLAGS_avx2     := -mavx2 -DTTSORT_ENABLE_AVX2
 FLAGS_avx512   := -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512
 FLAGS_neon     := -DTTSORT_ENABLE_NEON
