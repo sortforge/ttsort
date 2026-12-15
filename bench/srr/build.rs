@@ -14,11 +14,16 @@ fn main() {
     b.cpp(true)
         .opt_level(3)
         .flag("-std=c++17")
-        .flag("-march=native")
-        .flag("-mtune=native")
+        .define("HWY_COMPILE_ONLY_STATIC", None)
         .warnings(false)
         .include(&srr_cpp)
         .file("src/cpp_bridge.cpp");
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        b.flag("-mcpu=native");
+    } else {
+        b.flag("-march=native").flag("-mtune=native");
+    }
 
     if have_avx512 {
         b.define("HAVE_X86_SIMD_SORT", None);
