@@ -17,8 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Hygiene checks
-        run: python3 scripts/check_hygiene.py
+      - name: Hygiene and benchmark parity checks
+        run: |
+          python3 scripts/check_hygiene.py
+          make check-parity
 
   changes:
     runs-on: ubuntu-latest
@@ -41,7 +43,7 @@ jobs:
             exit 0
           fi
           changed() { git diff --name-only "$BASE" HEAD -- "$@" | grep -q .; }
-          changed include/ src/ tests/ Makefile CMakeLists.txt ttsort.pc.in scripts/audit_ct_binary.py scripts/check_coverage.py scripts/check_hygiene.py .github/workflows/ci.yml \
+          changed include/ src/ tests/ Makefile CMakeLists.txt ttsort.pc.in scripts/audit_ct_binary.py scripts/audit_perf_gates.py scripts/check_coverage.py scripts/check_hygiene.py .github/workflows/ci.yml \
             && echo "c=true" >> "$GITHUB_OUTPUT" || echo "c=false" >> "$GITHUB_OUTPUT"
           changed include/ src/ Cargo.toml rust/ .github/workflows/ci.yml \
             && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
@@ -71,7 +73,10 @@ jobs:
           ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -fsyntax-only src/ttsort_avx2.c & p2=$!
           ${{ matrix.cc }} $STRICT -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_avx512.c & p3=$!
           ${{ matrix.cc }} $STRICT -fsyntax-only src/ttsort_portable.c & p4=$!
-          wait_all "$p1" "$p1b" "$p2" "$p3" "$p4"
+          ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -DTTSORT_MAX_STACK_BYTES=0 -fsyntax-only src/ttsort_avx2.c & p5=$!
+          ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -DTTSORT_NO_MALLOC -DTTSORT_MAX_STACK_BYTES=0 -fsyntax-only src/ttsort_avx2.c & p6=$!
+          ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -DTTSORT_NO_MALLOC -DTTSORT_MAX_STACK_BYTES=32768 -fsyntax-only src/ttsort_avx2.c & p7=$!
+          wait_all "$p1" "$p1b" "$p2" "$p3" "$p4" "$p5" "$p6" "$p7"
 
           TARGETS="build/libttsort.a build/test_ttsort build/test_oob build/test_oom build/libttsort_noalloc.a build/test_ttsort_noalloc build/test_oob_noalloc"
           [ "${{ matrix.cc }}" = "clang" ] && TARGETS="$TARGETS build/test_san"
@@ -88,12 +93,13 @@ jobs:
           ./build/test_oob_noalloc & t2=$!
           python3 scripts/audit_ct_binary.py --self-test
           python3 scripts/audit_ct_binary.py build/ttsort_*.o build/noalloc_*.o & t3=$!
+          python3 scripts/audit_perf_gates.py --self-test build/ttsort_*.o & t3b=$!
           if [ "${{ matrix.cc }}" = "clang" ]; then
             TTSORT_SKIP_DUDECT=1 ./build/test_san & t4=$!
-            wait_all "$t0" "$t0b" "$t1" "$t2" "$t3" "$t4"
+            wait_all "$t0" "$t0b" "$t1" "$t2" "$t3" "$t3b" "$t4"
           else
             python3 scripts/check_coverage.py & t4=$!
-            wait_all "$t0" "$t0b" "$t1" "$t2" "$t3" "$t4"
+            wait_all "$t0" "$t0b" "$t1" "$t2" "$t3" "$t3b" "$t4"
           fi
 
   ct-valgrind:

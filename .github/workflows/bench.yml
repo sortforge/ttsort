@@ -1,0 +1,69 @@
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: "Suites to run: all, supercop, srr, primitives"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - supercop
+          - srr
+          - primitives
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: bench (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x86_64-avx512
+            os: ubuntu-latest
+          - label: arm64-linux
+            os: ubuntu-24.04-arm
+          - label: arm64-macos
+            os: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain (if missing)
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Print hardware info
+        run: |
+          uname -a
+          if command -v lscpu >/dev/null 2>&1; then lscpu; fi
+          if command -v sysctl >/dev/null 2>&1; then sysctl -a | grep -E 'machdep\.cpu\.brand|hw\.ncpu|hw\.optional\.arm' | head -n 20 || true; fi
+          cc --version
+
+      - name: Interleaved A/B vs v0.1.0
+        if: matrix.label == 'x86_64-avx512'
+        run: ./bench/bench.sh v0.1.0
+
+      - name: Run benchmark suite (${{ inputs.suites || 'all' }})
+        run: |
+          mkdir -p bench-out
+          ./bench/bench.sh --json-out "bench-out/${{ matrix.label }}.json" --label "${{ matrix.label }}" "--${{ inputs.suites || 'all' }}"
+          python3 scripts/check_bench_parity.py "bench-out/${{ matrix.label }}.json"
+
+      - name: Upload benchmark JSON
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.label }}
+          path: bench-out/${{ matrix.label }}.json
+          retention-days: 30
