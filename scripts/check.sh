@@ -70,6 +70,14 @@ else
 fi
 
 if [ "$(uname -s)" = "Linux" ]; then
+    echo "==> [3b-oom] Deterministic malloc OOM fault-injection check"
+    make -j"$JOBS" CC="$CC" test-oom
+    if [ "$RUN_SAN" -eq 1 ] && command -v gcc >/dev/null 2>&1 && command -v gcov >/dev/null 2>&1; then
+        echo "==> [3b-cov] Merged function/line/branch coverage gate (normal + noalloc + OOM)"
+        python3 scripts/check_coverage.py
+    fi
+fi
+if [ "$(uname -s)" = "Linux" ]; then
     echo "==> [3c] Shared-library symbol visibility check (.dynsym)"
     VIS_SRCS="src/ttsort_dispatch.c src/ttsort_portable.c"
     VIS_FLAGS="-shared -fPIC -O3 -std=c99 -fno-strict-aliasing -fvisibility=hidden -DTTSORT_BUILDING -DTTSORT_SHARED -Iinclude -Isrc"

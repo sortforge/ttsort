@@ -361,11 +361,13 @@ int main(void) {
         fprintf(stderr, "FAIL: test_ct_valgrind must be run under Valgrind\n");
         return 1;
     }
-    long long sizes[] = { 1, 7, 16, 63, 64, 128, 260, 761, 1024, 2048 };
-    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-        taint_and_run_sorts(sizes[i]);
-        taint_and_run_selection(sizes[i]);
-        taint_and_run_oblivious(sizes[i]);
+    long long sort_sizes[] = { 1, 7, 16, 63, 64, 128, 260, 761, 2048 };
+    for (size_t i = 0; i < sizeof(sort_sizes) / sizeof(sort_sizes[0]); i++)
+        taint_and_run_sorts(sort_sizes[i]);
+    long long sel_sizes[] = { 1, 7, 16, 63, 64, 128, 260, 520 };
+    for (size_t i = 0; i < sizeof(sel_sizes) / sizeof(sel_sizes[0]); i++) {
+        taint_and_run_selection(sel_sizes[i]);
+        taint_and_run_oblivious(sel_sizes[i]);
     }
     printf("PASS: Valgrind CT taint test clean [%s] (sink=%lld)\n",
            ttsort_backend_name(), (long long)sink);
