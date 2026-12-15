@@ -36,13 +36,23 @@ echo "==> [2/5] Strict C99 (-Wpedantic -Wshadow) & C99/C++17 header check"
 STRICT="-O3 -std=c99 -fno-strict-aliasing -Wall -Wextra -Werror -Wpedantic -Wshadow -Iinclude -Isrc"
 case "$ARCH" in
     x86_64|amd64)
-        "$CC" $STRICT -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_dispatch.c
+        "$CC" $STRICT -DTTSORT_ENABLE_SSE42 -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_dispatch.c
+        "$CC" $STRICT -msse4.2 -DTTSORT_ENABLE_SSE42 -fsyntax-only src/ttsort_sse42.c
         "$CC" $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -fsyntax-only src/ttsort_avx2.c
         "$CC" $STRICT -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_avx512.c
         ;;
     arm64|aarch64)
-        "$CC" $STRICT -DTTSORT_ENABLE_NEON -fsyntax-only src/ttsort_dispatch.c
+        if [ "$(uname -s)" = "Linux" ]; then
+            "$CC" $STRICT -DTTSORT_ENABLE_NEON -DTTSORT_ENABLE_SVE -fsyntax-only src/ttsort_dispatch.c
+            "$CC" $STRICT -march=armv8-a+sve -DTTSORT_ENABLE_SVE -fsyntax-only src/ttsort_sve.c
+        else
+            "$CC" $STRICT -DTTSORT_ENABLE_NEON -fsyntax-only src/ttsort_dispatch.c
+        fi
         "$CC" $STRICT -DTTSORT_ENABLE_NEON -fsyntax-only src/ttsort_neon.c
+        ;;
+    riscv64)
+        "$CC" $STRICT -DTTSORT_ENABLE_RVV -fsyntax-only src/ttsort_dispatch.c
+        "$CC" $STRICT -march=rv64gcv -DTTSORT_ENABLE_RVV -fsyntax-only src/ttsort_rvv.c
         ;;
     *)
         "$CC" $STRICT -fsyntax-only src/ttsort_dispatch.c
@@ -83,17 +93,25 @@ if [ "$(uname -s)" = "Linux" ]; then
     VIS_FLAGS="-shared -fPIC -O3 -std=c99 -fno-strict-aliasing -fvisibility=hidden -DTTSORT_BUILDING -DTTSORT_SHARED -Iinclude -Isrc"
     case "$ARCH" in
         x86_64|amd64)
-            "$CC" $VIS_FLAGS -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -c src/ttsort_dispatch.c -o build/vis_dispatch.o
+            "$CC" $VIS_FLAGS -DTTSORT_ENABLE_SSE42 -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -c src/ttsort_dispatch.c -o build/vis_dispatch.o
             "$CC" $VIS_FLAGS -c src/ttsort_portable.c -o build/vis_portable.o
+            "$CC" $VIS_FLAGS -msse4.2 -DTTSORT_ENABLE_SSE42 -c src/ttsort_sse42.c -o build/vis_sse42.o
             "$CC" $VIS_FLAGS -mavx2 -DTTSORT_ENABLE_AVX2 -c src/ttsort_avx2.c -o build/vis_avx2.o
             "$CC" $VIS_FLAGS -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -c src/ttsort_avx512.c -o build/vis_avx512.o
-            "$CC" -shared -o build/libttsort_vis.so build/vis_dispatch.o build/vis_portable.o build/vis_avx2.o build/vis_avx512.o
+            "$CC" -shared -o build/libttsort_vis.so build/vis_dispatch.o build/vis_portable.o build/vis_sse42.o build/vis_avx2.o build/vis_avx512.o
             ;;
         arm64|aarch64)
-            "$CC" $VIS_FLAGS -DTTSORT_ENABLE_NEON -c src/ttsort_dispatch.c -o build/vis_dispatch.o
+            "$CC" $VIS_FLAGS -DTTSORT_ENABLE_NEON -DTTSORT_ENABLE_SVE -c src/ttsort_dispatch.c -o build/vis_dispatch.o
             "$CC" $VIS_FLAGS -c src/ttsort_portable.c -o build/vis_portable.o
             "$CC" $VIS_FLAGS -DTTSORT_ENABLE_NEON -c src/ttsort_neon.c -o build/vis_neon.o
-            "$CC" -shared -o build/libttsort_vis.so build/vis_dispatch.o build/vis_portable.o build/vis_neon.o
+            "$CC" $VIS_FLAGS -march=armv8-a+sve -DTTSORT_ENABLE_SVE -c src/ttsort_sve.c -o build/vis_sve.o
+            "$CC" -shared -o build/libttsort_vis.so build/vis_dispatch.o build/vis_portable.o build/vis_neon.o build/vis_sve.o
+            ;;
+        riscv64)
+            "$CC" $VIS_FLAGS -DTTSORT_ENABLE_RVV -c src/ttsort_dispatch.c -o build/vis_dispatch.o
+            "$CC" $VIS_FLAGS -c src/ttsort_portable.c -o build/vis_portable.o
+            "$CC" $VIS_FLAGS -march=rv64gcv -DTTSORT_ENABLE_RVV -c src/ttsort_rvv.c -o build/vis_rvv.o
+            "$CC" -shared -o build/libttsort_vis.so build/vis_dispatch.o build/vis_portable.o build/vis_rvv.o
             ;;
         *)
             "$CC" $VIS_FLAGS -o build/libttsort_vis.so $VIS_SRCS

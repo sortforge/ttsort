@@ -25,6 +25,7 @@ jobs:
     outputs:
       c: ${{ steps.filter.outputs.c }}
       rust: ${{ steps.filter.outputs.rust }}
+      zig: ${{ steps.filter.outputs.zig }}
       lean: ${{ steps.filter.outputs.lean }}
       verif: ${{ steps.filter.outputs.verif }}
     steps:
@@ -36,7 +37,7 @@ jobs:
           BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ -z "$BASE" ] || \
              [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            printf 'c=true\nrust=true\nlean=true\nverif=true\n' >> "$GITHUB_OUTPUT"
+            printf 'c=true\nrust=true\nzig=true\nlean=true\nverif=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed() { git diff --name-only "$BASE" HEAD -- "$@" | grep -q .; }
@@ -44,6 +45,8 @@ jobs:
             && echo "c=true" >> "$GITHUB_OUTPUT" || echo "c=false" >> "$GITHUB_OUTPUT"
           changed include/ src/ Cargo.toml rust/ .github/workflows/ci.yml \
             && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
+          changed include/ src/ build.zig build.zig.zon zig/ .github/workflows/ci.yml \
+            && echo "zig=true" >> "$GITHUB_OUTPUT" || echo "zig=false" >> "$GITHUB_OUTPUT"
           changed proofs/ scripts/check_lean_axioms.py .github/workflows/ci.yml \
             && echo "lean=true" >> "$GITHUB_OUTPUT" || echo "lean=false" >> "$GITHUB_OUTPUT"
           changed include/ src/ proofs/ scripts/verify_binary_angr.py Makefile .github/workflows/ci.yml \
@@ -63,11 +66,12 @@ jobs:
         run: |
           wait_all() { local rc=0 p; for p in "$@"; do wait "$p" || rc=1; done; return "$rc"; }
           STRICT="-O3 -std=c99 -fno-strict-aliasing -Wall -Wextra -Werror -Wpedantic -Wshadow -Iinclude -Isrc"
-          ${{ matrix.cc }} $STRICT -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_dispatch.c & p1=$!
+          ${{ matrix.cc }} $STRICT -DTTSORT_ENABLE_SSE42 -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_dispatch.c & p1=$!
+          ${{ matrix.cc }} $STRICT -msse4.2 -DTTSORT_ENABLE_SSE42 -fsyntax-only src/ttsort_sse42.c & p1b=$!
           ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -fsyntax-only src/ttsort_avx2.c & p2=$!
           ${{ matrix.cc }} $STRICT -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_avx512.c & p3=$!
           ${{ matrix.cc }} $STRICT -fsyntax-only src/ttsort_portable.c & p4=$!
-          wait_all "$p1" "$p2" "$p3" "$p4"
+          wait_all "$p1" "$p1b" "$p2" "$p3" "$p4"
 
           TARGETS="build/libttsort.a build/test_ttsort build/test_oob build/test_oom build/libttsort_noalloc.a build/test_ttsort_noalloc build/test_oob_noalloc"
           [ "${{ matrix.cc }}" = "clang" ] && TARGETS="$TARGETS build/test_san"
@@ -82,6 +86,7 @@ jobs:
           ./build/test_oom & t0b=$!
           ./build/test_oob & t1=$!
           ./build/test_oob_noalloc & t2=$!
+          python3 scripts/audit_ct_binary.py --self-test
           python3 scripts/audit_ct_binary.py build/ttsort_*.o build/noalloc_*.o & t3=$!
           if [ "${{ matrix.cc }}" = "clang" ]; then
             TTSORT_SKIP_DUDECT=1 ./build/test_san & t4=$!
@@ -126,11 +131,12 @@ jobs:
               local dir="$1" opt="$2" extra="${3:-}"
               mkdir -p "$dir"
               local f="$opt $extra -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -Iinclude -Isrc"
-              ${{ matrix.cc }} $f -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -c src/ttsort_dispatch.c -o "$dir/dispatch.o" & local p1=$!
+              ${{ matrix.cc }} $f -DTTSORT_ENABLE_SSE42 -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -c src/ttsort_dispatch.c -o "$dir/dispatch.o" & local p1=$!
+              ${{ matrix.cc }} $f -msse4.2 -DTTSORT_ENABLE_SSE42 -c src/ttsort_sse42.c -o "$dir/sse42.o" & local p1b=$!
               ${{ matrix.cc }} $f -mavx2 -DTTSORT_ENABLE_AVX2 -c src/ttsort_avx2.c -o "$dir/avx2.o" & local p2=$!
               ${{ matrix.cc }} $f -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -c src/ttsort_avx512.c -o "$dir/avx512.o" & local p3=$!
               ${{ matrix.cc }} $f -c src/ttsort_portable.c -o "$dir/portable.o" & local p4=$!
-              wait_all "$p1" "$p2" "$p3" "$p4"
+              wait_all "$p1" "$p1b" "$p2" "$p3" "$p4"
             }
             build_variant build-os -Os
             build_variant build-lto "-O3 $LTO" -fPIC
@@ -334,7 +340,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [avx2, avx512, neon, portable]
+        arch: [sse42, avx2, avx512, neon, portable]
     steps:
       - uses: actions/checkout@v7
       - id: cache-emit
@@ -386,7 +392,80 @@ jobs:
             OBJDUMP=aarch64-linux-gnu-objdump python3 scripts/audit_ct_binary.py build/ttsort_neon_gcc.o build/ttsort_neon.o
           elif [ "${{ matrix.arch }}" = "avx512" ]; then
             make -j$(nproc) build/ttsort_avx2.o build/ttsort_avx512.o
+          elif [ "${{ matrix.arch }}" = "sse42" ]; then
+            make -j$(nproc) build/ttsort_sse42.o build/ttsort_portable.o
           else
             make -j$(nproc) build/ttsort_${{ matrix.arch }}.o
           fi
           .venv-verif/bin/python scripts/verify_binary_angr.py --arch ${{ matrix.arch }}
+
+  cross-arch:
+    needs: changes
+    if: needs.changes.outputs.c == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [sve, rvv, wasm128]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cross-compile, QEMU/Wasmtime tests, and CT audit (${{ matrix.target }})
+        run: |
+          check_backend() {
+            local want="$1"; shift
+            local out; out=$("$@")
+            printf '%s\n' "$out"
+            printf '%s\n' "$out" | grep -q "active backend: ${want}\$" || {
+              echo "FAIL: expected active backend '${want}'" >&2; exit 1;
+            }
+          }
+          python3 scripts/audit_ct_binary.py --self-test
+          if [ "${{ matrix.target }}" = "sve" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+            make -j$(nproc) TARGET_ARCH=aarch64 CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar build/libttsort.a build/test_ttsort
+            OBJDUMP=aarch64-linux-gnu-objdump python3 scripts/audit_ct_binary.py build/ttsort_*.o
+            for spec in \
+              "sve:max,sve=on,sve128=on,sve256=off,sve512=off" \
+              "sve:max,sve=on,sve256=on,sve512=off" \
+              "sve:max,sve=on,sve512=on" \
+              "neon:max,sve=on,sve384=on,sve512=off" \
+              "neon:cortex-a72"; do
+              want="${spec%%:*}"; cpu="${spec#*:}"
+              TTSORT_SKIP_DUDECT=1 check_backend "$want" qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu "$cpu" ./build/test_ttsort
+            done
+          elif [ "${{ matrix.target }}" = "rvv" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
+            make -j$(nproc) TARGET_ARCH=riscv64 CC=riscv64-linux-gnu-gcc AR=riscv64-linux-gnu-ar build/libttsort.a build/test_ttsort
+            OBJDUMP=riscv64-linux-gnu-objdump python3 scripts/audit_ct_binary.py build/ttsort_*.o
+            for spec in \
+              "rvv:rv64,v=true,vlen=128" \
+              "rvv:rv64,v=true,vlen=256" \
+              "rvv:rv64,v=true,vlen=512" \
+              "portable:rv64,v=false"; do
+              want="${spec%%:*}"; cpu="${spec#*:}"
+              TTSORT_SKIP_DUDECT=1 check_backend "$want" qemu-riscv64 -L /usr/riscv64-linux-gnu -cpu "$cpu" ./build/test_ttsort
+            done
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends wabt
+            curl -sSfL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-x86_64-linux.tar.gz | tar -xz -C /tmp
+            curl -sSfL https://wasmtime.dev/install.sh | bash
+            WCC=/tmp/wasi-sdk-25.0-x86_64-linux/bin/clang
+            WAR=/tmp/wasi-sdk-25.0-x86_64-linux/bin/llvm-ar
+            make -j$(nproc) TARGET_ARCH=wasm32 CC="$WCC" AR="$WAR" build/libttsort.a build/test_ttsort
+            python3 scripts/audit_ct_binary.py build/ttsort_*.o
+            check_backend wasm128 "$HOME/.wasmtime/bin/wasmtime" --env TTSORT_SKIP_DUDECT=1 ./build/test_ttsort
+          fi
+
+  zig-linux:
+    needs: changes
+    if: needs.changes.outputs.zig == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Zig 0.14.0 and run zig build test (normal, no_alloc, ReleaseFast)
+        run: |
+          curl -sSfL https://ziglang.org/download/0.14.0/zig-linux-x86_64-0.14.0.tar.xz | tar -xJ -C /tmp
+          ZIG=/tmp/zig-linux-x86_64-0.14.0/zig
+          "$ZIG" build test
+          "$ZIG" build test -Dno_alloc=true
+          "$ZIG" build test -Doptimize=ReleaseFast

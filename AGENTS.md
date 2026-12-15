@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`ttsort` is a standalone, zero-dependency C99 and `no_std` Rust library for constant-time SIMD sorting, selection, and compaction (AVX-512, AVX2, ARM64 NEON, portable C99) with Lean 4 proofs and compiled-binary verification.
+`ttsort` is a standalone, zero-dependency C99, `no_std` Rust, and Zig library for constant-time SIMD sorting, selection, and compaction (AVX-512, AVX2, SSE4.2, ARM SVE, ARM64 NEON, RISC-V RVV 1.0, WebAssembly SIMD128, portable C99) with Lean 4 proofs and compiled-binary verification.
 
 ## For Integrators
 
@@ -14,10 +14,11 @@
 ## Architecture
 
 - `include/ttsort.h`: Public C99 ABI (every exported symbol marked `TTSORT_API`).
-- `src/ttsort_dispatch.c`: Atomic runtime CPU dispatch (`avx512`, `avx2`, `neon`, `portable`) and public entry points.
-- `src/ttsort_{avx512,avx2,neon,portable}.c`: ISA backends instantiating shared templates (`ttsort_vpm.inc`, `ttsort_merge.inc`, `ttsort_topk.inc`, `ttsort_topk_vec.inc`, `ttsort_select.inc`, `ttsort_compact.inc`, `ttsort_kv.inc`, `ttsort_16.inc`, `ttsort_128.inc`).
+- `src/ttsort_dispatch.c`: Atomic runtime CPU dispatch (`avx512`, `avx2`, `sse42`, `sve`, `neon`, `rvv`, `wasm128`, `portable`) and public entry points.
+- `src/ttsort_{avx512,avx2,sse42,sve,neon,rvv,wasm128,portable}.c`: ISA backends instantiating shared templates (`ttsort_vec128.inc`, `ttsort_vla.inc`, `ttsort_vla_core.inc`, `ttsort_pub_sort.inc`, `ttsort_vpm.inc`, `ttsort_merge.inc`, `ttsort_topk.inc`, `ttsort_topk_vec.inc`, `ttsort_select.inc`, `ttsort_compact.inc`, `ttsort_kv.inc`, `ttsort_16.inc`, `ttsort_128.inc`).
 - `src/ttsort_internal.h`: Internal ABI declarations (`TTSORT_INTERNAL`), `ttsort_secure_zero`, and volatile `ttsort_optblocker_{32,64}` barriers.
 - `rust/`: Safe `no_std` crate (`lib.rs`, `ffi.rs`, `traits.rs`, `tests.rs`, `build.rs`).
+- `build.zig`, `build.zig.zon`, `zig/ttsort.zig`: Zig package building `libttsort.a` and exposing a zero-overhead Zig module.
 - `proofs/`: Standalone core Lean 4 proofs and binary-verification plan emitter (`EmitBinaryPlans.lean`).
 - `tests/`: Correctness + asserting `dudect` (`test_ttsort.c`), `PROT_NONE` guard-page OOB (`test_oob.c`), and Valgrind CT taint (`test_ct_valgrind.c`).
 - `bench/`: Local (`bench_ttsort.c`), interleaved A/B (`bench_ab.c`), SUPERCOP 2026 (`bench_supercop.c`), and `sort-research-rs` harnesses.

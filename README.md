@@ -8,7 +8,7 @@
 
 [Website](https://sortforge.github.io/ttsort/) | [Benchmarks](bench/) | [C API](include/ttsort.h) | [Rust](rust/) | [Proofs](proofs/) | [Security](SECURITY.md) | [SortForge](https://sortforge.github.io/)
 
-ttsort is a zero-dependency C99 and no_std Rust library for sorting, selecting, and compacting numeric arrays in constant time. It dispatches at runtime across AVX-512, AVX2, ARM64 NEON, and portable C99.
+ttsort is a zero-dependency C99, no_std Rust, and Zig library for sorting, selecting, and compacting numeric arrays in constant time. It dispatches at runtime across AVX-512, AVX2, SSE4.2, ARM SVE, ARM64 NEON, RISC-V RVV 1.0, WebAssembly SIMD128, and portable C99.
 
 ## Benchmarks
 
@@ -42,6 +42,13 @@ ttsort_int32_topk(data, n, k, out);
 ```rust
 ttsort::sort(&mut xs);
 ttsort::topk(&xs, &mut out);
+```
+
+```zig
+const ttsort = @import("ttsort");
+
+ttsort.sort(i32, xs);
+ttsort.topk(i32, xs, out);
 ```
 
 ## Verification

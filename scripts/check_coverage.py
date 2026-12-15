@@ -27,6 +27,7 @@ DEFAULT_BRANCH_FLOOR = 85.0
 TU_FLOORS: dict[str, tuple[float, float, float]] = {
     "avx2":     (100.0, 98.0, 92.0),
     "avx512":   (97.5,  97.5, 90.0),
+    "sse42":    (100.0, 98.0, 90.0),
     "neon":     (100.0, 95.0, 88.0),
     "portable": (100.0, 98.5, 90.0),
     "dispatch": (98.0,  98.0, 70.0),
@@ -42,7 +43,7 @@ ALLOWED_DEAD_BY_TU: dict[str, set[str]] = {
         "tt512_64_vmerge8_transpose_ip", "tt512_u64_vmerge8_transpose_ip",
     },
 }
-KNOWN_BACKENDS = {"avx512", "avx2", "neon", "portable"}
+KNOWN_BACKENDS = {"avx512", "avx2", "sse42", "neon", "portable"}
 
 
 def run(cmd: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
@@ -55,10 +56,11 @@ def run(cmd: list[str], env: dict[str, str] | None = None) -> subprocess.Complet
 def host_mods() -> tuple[list[str], list[str], dict[str, list[str]]]:
     mach = platform.machine().lower()
     if mach in ("x86_64", "amd64"):
-        disp = ["-DTTSORT_ENABLE_AVX2", "-DTTSORT_ENABLE_AVX512"]
-        mods = ["dispatch", "avx2", "avx512", "portable"]
+        disp = ["-DTTSORT_ENABLE_SSE42", "-DTTSORT_ENABLE_AVX2", "-DTTSORT_ENABLE_AVX512"]
+        mods = ["dispatch", "sse42", "avx2", "avx512", "portable"]
         flags = {
             "dispatch": disp,
+            "sse42": ["-msse4.2", "-DTTSORT_ENABLE_SSE42"],
             "avx2": ["-mavx2", "-DTTSORT_ENABLE_AVX2"],
             "avx512": ["-mavx512f", "-mavx512vl", "-mavx512dq", "-mavx512bw", "-DTTSORT_ENABLE_AVX2", "-DTTSORT_ENABLE_AVX512"],
             "portable": [],
@@ -202,15 +204,34 @@ def main() -> int:
         tmp_dir = pathlib.Path(tmp)
         norm_dir = tmp_dir / "norm"
         noalloc_dir = tmp_dir / "noalloc"
+        sse_norm_dir = tmp_dir / "sse_norm"
+        sse_noalloc_dir = tmp_dir / "sse_noalloc"
+        want_forced_sse42 = "sse42" in mods
+        sse_disp = ["-DTTSORT_ENABLE_SSE42"]
+        sse_mods = ["dispatch", "sse42", "portable"]
+        sse_flags = {"dispatch": sse_disp, "sse42": flags.get("sse42", []), "portable": []}
 
-        with ThreadPoolExecutor(max_workers=2) as ex:
+        with ThreadPoolExecutor(max_workers=4 if want_forced_sse42 else 2) as ex:
             f_norm = ex.submit(build_and_run_variant, args.cc, norm_dir, disp, mods, flags, [], True, env)
             f_noalloc = ex.submit(
                 build_and_run_variant, args.cc, noalloc_dir, disp, mods, flags,
                 ["-DTTSORT_NO_MALLOC", "-DTTSORT_MAX_STACK_BYTES=4096"], False, env,
             )
+            f_sse_norm = (
+                ex.submit(build_and_run_variant, args.cc, sse_norm_dir, sse_disp, sse_mods, sse_flags, [], True, env)
+                if want_forced_sse42 else None
+            )
+            f_sse_noalloc = (
+                ex.submit(
+                    build_and_run_variant, args.cc, sse_noalloc_dir, sse_disp, sse_mods, sse_flags,
+                    ["-DTTSORT_NO_MALLOC", "-DTTSORT_MAX_STACK_BYTES=4096"], False, env,
+                )
+                if want_forced_sse42 else None
+            )
             b_norm = f_norm.result()
             b_noalloc = f_noalloc.result()
+            b_sse_norm = f_sse_norm.result() if f_sse_norm else None
+            b_sse_noalloc = f_sse_noalloc.result() if f_sse_noalloc else None
 
         if b_norm not in KNOWN_BACKENDS or b_noalloc not in KNOWN_BACKENDS or b_norm != b_noalloc:
             raise SystemExit(
@@ -221,6 +242,7 @@ def main() -> int:
         runnable = {
             "avx512": ["avx512", "portable", "dispatch"],
             "avx2": ["avx2", "portable", "dispatch"],
+            "sse42": ["sse42", "portable", "dispatch"],
             "neon": ["neon", "portable", "dispatch"],
             "portable": ["dispatch", "portable"],
         }[active_backend]
@@ -228,6 +250,21 @@ def main() -> int:
         tu_funcs, tu_lines, tu_branches, file_lines, file_branches = collect_gcov(
             args.gcov, [("norm", norm_dir), ("noalloc", noalloc_dir)], runnable
         )
+        if want_forced_sse42 and active_backend != "sse42":
+            if b_sse_norm != "sse42" or b_sse_noalloc != "sse42":
+                raise SystemExit(
+                    f"FAIL: forced SSE4.2 coverage run did not select sse42 "
+                    f"(sse_norm={b_sse_norm!r}, sse_noalloc={b_sse_noalloc!r})"
+                )
+            sf, sl, sb, sfl, sfb = collect_gcov(
+                args.gcov, [("sse_norm", sse_norm_dir), ("sse_noalloc", sse_noalloc_dir)], ["sse42"]
+            )
+            tu_funcs["sse42"] = sf["sse42"]
+            tu_lines["sse42"] = sl["sse42"]
+            tu_branches["sse42"] = sb["sse42"]
+            file_lines.update(sfl)
+            file_branches.update(sfb)
+            runnable = runnable + ["sse42"]
 
         print(f"Coverage summary [active={active_backend}, merged: normal + noalloc + OOM]:")
         print(f"{'TU':10s} | {'Funcs':14s} | {'Lines':16s} | {'Branches':16s}")
