@@ -80,12 +80,23 @@ fn check_select_and_topk<T: Selectable + OrderSelectable + Ord + Copy + core::fm
 #[test]
 fn detects_backend() {
     let b = backend();
-    assert!(matches!(
-        b,
-        Backend::Avx512 | Backend::Avx2 | Backend::Neon | Backend::Portable
-    ));
     assert_eq!(b.to_string(), b.as_str());
     assert_eq!(b.as_ref(), b.as_str());
+    assert_eq!(Backend::from_c_name(b.as_str().as_bytes()), b);
+    for (v, s) in [
+        (Backend::Avx512, "avx512"),
+        (Backend::Avx2, "avx2"),
+        (Backend::Sse42, "sse42"),
+        (Backend::Sve, "sve"),
+        (Backend::Neon, "neon"),
+        (Backend::Rvv, "rvv"),
+        (Backend::Wasm128, "wasm128"),
+        (Backend::Portable, "portable"),
+    ] {
+        assert_eq!(v.as_str(), s);
+        assert_eq!(Backend::from_c_name(s.as_bytes()), v);
+    }
+    assert_eq!(Backend::from_c_name(b"unknown"), Backend::Portable);
 }
 
 #[test]

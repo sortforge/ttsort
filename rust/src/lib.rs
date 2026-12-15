@@ -1,6 +1,7 @@
 //! Fast, formally verified constant-time SIMD sort.
 //!
-//! Dispatches at runtime across AVX-512, AVX2, ARM64 NEON, and portable C99.
+//! Dispatches at runtime across AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, RISC-V RVV 1.0,
+//! WebAssembly SIMD128, and portable C99.
 //!
 //! # Security model
 //!
@@ -61,8 +62,16 @@ pub enum Backend {
     Avx512,
     /// x86-64 AVX2.
     Avx2,
+    /// x86-64 SSE4.2.
+    Sse42,
+    /// ARM64 SVE / SVE2.
+    Sve,
     /// ARM64 NEON.
     Neon,
+    /// RISC-V RVV 1.0.
+    Rvv,
+    /// WebAssembly SIMD128.
+    Wasm128,
     /// Portable scalar C99 fallback.
     Portable,
 }
@@ -74,8 +83,26 @@ impl Backend {
         match self {
             Self::Avx512 => "avx512",
             Self::Avx2 => "avx2",
+            Self::Sse42 => "sse42",
+            Self::Sve => "sve",
             Self::Neon => "neon",
+            Self::Rvv => "rvv",
+            Self::Wasm128 => "wasm128",
             Self::Portable => "portable",
+        }
+    }
+    /// Parses a C `ttsort_backend_name()` ASCII byte slice into a [`Backend`].
+    #[must_use]
+    pub(crate) fn from_c_name(name: &[u8]) -> Self {
+        match name {
+            b"avx512" => Self::Avx512,
+            b"avx2" => Self::Avx2,
+            b"sse42" => Self::Sse42,
+            b"sve" => Self::Sve,
+            b"neon" => Self::Neon,
+            b"rvv" => Self::Rvv,
+            b"wasm128" => Self::Wasm128,
+            _ => Self::Portable,
         }
     }
 }
@@ -100,12 +127,7 @@ pub fn backend() -> Backend {
     let ptr: *const c_char = unsafe { ffi::ttsort_backend_name() };
     // SAFETY: `ptr` points to a static NUL-terminated ASCII literal.
     let name = unsafe { CStr::from_ptr(ptr) };
-    match name.to_bytes() {
-        b"avx512" => Backend::Avx512,
-        b"avx2" => Backend::Avx2,
-        b"neon" => Backend::Neon,
-        _ => Backend::Portable,
-    }
+    Backend::from_c_name(name.to_bytes())
 }
 
 #[inline]

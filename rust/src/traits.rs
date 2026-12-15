@@ -19,6 +19,13 @@ pub(crate) mod sealed {
     impl Sealed for u128 {}
     impl<const N: usize> Sealed for [u8; N] {}
 
+    pub(crate) trait ByteCompactable: Sealed {}
+    impl ByteCompactable for i16 {}
+    impl ByteCompactable for u16 {}
+    impl ByteCompactable for i128 {}
+    impl ByteCompactable for u128 {}
+    impl<const N: usize> ByteCompactable for [u8; N] {}
+
     pub trait SealedKv<V> {}
     impl SealedKv<u32> for i32 {}
     impl SealedKv<u32> for u32 {}
@@ -275,27 +282,34 @@ macro_rules! impl_compactable {
     };
 }
 
+#[inline]
+fn compact_raw_records<T: sealed::ByteCompactable>(xs: &mut [T], marks: &[u8]) -> usize {
+    assert_eq!(xs.len(), marks.len(), "slice and marks length mismatch");
+    if xs.is_empty() {
+        return 0;
+    }
+    // `marks` is a `&[u8]` (size 1), so `xs.len() == marks.len() <= isize::MAX <= c_longlong::MAX`
+    // even when `T` is a zero-sized `[u8; 0]`.
+    // SAFETY: `xs` is contiguous for `xs.len() * size_of::<T>()` mutable bytes and
+    // `ttsort_compact_bytes` permutes whole `size_of::<T>()`-byte records.
+    let m = unsafe {
+        ffi::ttsort_compact_bytes(
+            xs.as_mut_ptr().cast::<c_void>(),
+            marks.as_ptr(),
+            slice_len(marks.len()),
+            size_of::<T>(),
+        )
+    };
+    usize::try_from(m).unwrap_or(0)
+}
+
 macro_rules! impl_compactable_bytes {
     ($($ty:ty),+ $(,)?) => {
         $(
             impl Compactable for $ty {
                 #[inline]
                 fn ct_compact(xs: &mut [Self], marks: &[u8]) -> usize {
-                    assert_eq!(xs.len(), marks.len(), "slice and marks length mismatch");
-                    if xs.is_empty() {
-                        return 0;
-                    }
-                    // SAFETY: `xs` is contiguous for `xs.len() * size_of::<Self>()` mutable bytes
-                    // and `ttsort_compact_bytes` permutes whole `size_of::<Self>()`-byte records.
-                    let m = unsafe {
-                        ffi::ttsort_compact_bytes(
-                            xs.as_mut_ptr().cast::<c_void>(),
-                            marks.as_ptr(),
-                            slice_len(marks.len()),
-                            size_of::<Self>(),
-                        )
-                    };
-                    usize::try_from(m).unwrap_or(0)
+                    compact_raw_records(xs, marks)
                 }
             }
         )+
@@ -307,20 +321,7 @@ impl_compactable_bytes!(i16, u16, i128, u128);
 impl<const N: usize> Compactable for [u8; N] {
     #[inline]
     fn ct_compact(xs: &mut [Self], marks: &[u8]) -> usize {
-        assert_eq!(xs.len(), marks.len(), "slice and marks length mismatch");
-        if xs.is_empty() {
-            return 0;
-        }
-        // SAFETY: `xs` is contiguous for `xs.len() * N` mutable bytes and `marks` has `xs.len()` bytes.
-        let m = unsafe {
-            ffi::ttsort_compact_bytes(
-                xs.as_mut_ptr().cast::<c_void>(),
-                marks.as_ptr(),
-                slice_len(marks.len()),
-                N,
-            )
-        };
-        usize::try_from(m).unwrap_or(0)
+        compact_raw_records(xs, marks)
     }
 }
 
@@ -491,107 +492,62 @@ macro_rules! impl_topk_kv {
     };
 }
 
-const _: () = {
-    assert!(size_of::<u128>() == size_of::<ffi::TtsortU128>());
-    assert!(align_of::<u128>() >= align_of::<ffi::TtsortU128>());
-    assert!(size_of::<i128>() == size_of::<ffi::TtsortI128>());
-    assert!(align_of::<i128>() >= align_of::<ffi::TtsortI128>());
-};
+macro_rules! impl_sortable_128 {
+    ($($ty:ty => ($raw:ty, $asc:ident, $desc:ident)),+ $(,)?) => {
+        $(
+            const _: () = {
+                assert!(size_of::<$ty>() == size_of::<$raw>());
+                assert!(align_of::<$ty>() >= align_of::<$raw>());
+            };
 
-#[cfg(not(target_endian = "little"))]
-#[inline]
-fn swap_u128_words(xs: &mut [u128]) {
-    for x in xs {
-        *x = x.rotate_left(64);
-    }
+            impl Sortable for $ty {
+                #[inline]
+                fn ct_sort(xs: &mut [Self]) {
+                    if xs.len() <= 1 {
+                        return;
+                    }
+                    #[cfg(not(target_endian = "little"))]
+                    for x in &mut *xs {
+                        *x = x.rotate_left(64);
+                    }
+                    // SAFETY: `$raw` has exact size 16, alignment <= `$ty`, and `(lo, hi)` word
+                    // order matches native `$ty` on little-endian (and after word-swap on big-endian).
+                    unsafe {
+                        ffi::$asc(xs.as_mut_ptr().cast::<$raw>(), slice_len(xs.len()));
+                    }
+                    #[cfg(not(target_endian = "little"))]
+                    for x in xs {
+                        *x = x.rotate_left(64);
+                    }
+                }
+
+                #[inline]
+                fn ct_sort_down(xs: &mut [Self]) {
+                    if xs.len() <= 1 {
+                        return;
+                    }
+                    #[cfg(not(target_endian = "little"))]
+                    for x in &mut *xs {
+                        *x = x.rotate_left(64);
+                    }
+                    // SAFETY: `$raw` has exact size 16, alignment <= `$ty`, and `(lo, hi)` word
+                    // order matches native `$ty` on little-endian (and after word-swap on big-endian).
+                    unsafe {
+                        ffi::$desc(xs.as_mut_ptr().cast::<$raw>(), slice_len(xs.len()));
+                    }
+                    #[cfg(not(target_endian = "little"))]
+                    for x in xs {
+                        *x = x.rotate_left(64);
+                    }
+                }
+            }
+        )+
+    };
 }
 
-#[cfg(not(target_endian = "little"))]
-#[inline]
-fn swap_i128_words(xs: &mut [i128]) {
-    for x in xs {
-        *x = x.rotate_left(64);
-    }
-}
-
-impl Sortable for u128 {
-    #[inline]
-    fn ct_sort(xs: &mut [Self]) {
-        if xs.len() <= 1 {
-            return;
-        }
-        #[cfg(not(target_endian = "little"))]
-        swap_u128_words(xs);
-        // SAFETY: `TtsortU128` has exact size 16, alignment <= `u128`, and `(lo, hi)` word order
-        // matches native `u128` on little-endian (and after word-swap on big-endian).
-        unsafe {
-            ffi::ttsort_uint128(
-                xs.as_mut_ptr().cast::<ffi::TtsortU128>(),
-                slice_len(xs.len()),
-            );
-        }
-        #[cfg(not(target_endian = "little"))]
-        swap_u128_words(xs);
-    }
-
-    #[inline]
-    fn ct_sort_down(xs: &mut [Self]) {
-        if xs.len() <= 1 {
-            return;
-        }
-        #[cfg(not(target_endian = "little"))]
-        swap_u128_words(xs);
-        // SAFETY: `TtsortU128` has exact size 16, alignment <= `u128`, and `(lo, hi)` word order
-        // matches native `u128` on little-endian (and after word-swap on big-endian).
-        unsafe {
-            ffi::ttsort_uint128_down(
-                xs.as_mut_ptr().cast::<ffi::TtsortU128>(),
-                slice_len(xs.len()),
-            );
-        }
-        #[cfg(not(target_endian = "little"))]
-        swap_u128_words(xs);
-    }
-}
-
-impl Sortable for i128 {
-    #[inline]
-    fn ct_sort(xs: &mut [Self]) {
-        if xs.len() <= 1 {
-            return;
-        }
-        #[cfg(not(target_endian = "little"))]
-        swap_i128_words(xs);
-        // SAFETY: `TtsortI128` has exact size 16, alignment <= `i128`, and `(lo, hi)` word order
-        // matches native `i128` on little-endian (and after word-swap on big-endian).
-        unsafe {
-            ffi::ttsort_int128(
-                xs.as_mut_ptr().cast::<ffi::TtsortI128>(),
-                slice_len(xs.len()),
-            );
-        }
-        #[cfg(not(target_endian = "little"))]
-        swap_i128_words(xs);
-    }
-
-    #[inline]
-    fn ct_sort_down(xs: &mut [Self]) {
-        if xs.len() <= 1 {
-            return;
-        }
-        #[cfg(not(target_endian = "little"))]
-        swap_i128_words(xs);
-        // SAFETY: `TtsortI128` has exact size 16, alignment <= `i128`, and `(lo, hi)` word order
-        // matches native `i128` on little-endian (and after word-swap on big-endian).
-        unsafe {
-            ffi::ttsort_int128_down(
-                xs.as_mut_ptr().cast::<ffi::TtsortI128>(),
-                slice_len(xs.len()),
-            );
-        }
-        #[cfg(not(target_endian = "little"))]
-        swap_i128_words(xs);
-    }
+impl_sortable_128! {
+    u128 => (ffi::TtsortU128, ttsort_uint128, ttsort_uint128_down),
+    i128 => (ffi::TtsortI128, ttsort_int128, ttsort_int128_down),
 }
 
 impl_sortable! {

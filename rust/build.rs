@@ -1,7 +1,7 @@
 //! Build script compiling the C99 `ttsort` backends via `cc`.
 
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const SOURCES: &[&str] = &[
     "include/ttsort.h",
@@ -17,6 +17,7 @@ const SOURCES: &[&str] = &[
     "src/ttsort_128.inc",
     "src/ttsort_pub_sort.inc",
     "src/ttsort_vec128.inc",
+    "src/ttsort_avx2_i64.inc",
     "src/ttsort_vla_core.inc",
     "src/ttsort_vla.inc",
     "src/ttsort_dispatch.c",
@@ -30,80 +31,98 @@ const SOURCES: &[&str] = &[
     "src/ttsort_portable.c",
 ];
 
-fn base_build(root: &Path, is_msvc: bool, no_alloc: bool) -> cc::Build {
-    let mut b = cc::Build::new();
-    // Always compile C kernels at -O3 so branchless constant-time codegen holds in debug builds.
-    b.include(root.join("include"))
-        .include(root.join("src"))
-        .opt_level(3)
-        .warnings(true);
-    if !is_msvc {
-        b.flag("-std=c99")
-            .flag("-fno-strict-aliasing")
-            .flag("-fvisibility=hidden")
-            .define("TTSORT_API", Some(""));
-    }
-    if no_alloc {
-        b.define("TTSORT_NO_MALLOC", None);
-    }
-    b
+struct BuildCtx {
+    root: PathBuf,
+    is_msvc: bool,
+    no_alloc: bool,
 }
 
-fn compile_x86_backends(root: &Path, is_msvc: bool, no_alloc: bool) {
-    let mut avx512 = base_build(root, is_msvc, no_alloc);
-    avx512
-        .file(root.join("src/ttsort_avx512.c"))
-        .define("TTSORT_ENABLE_AVX2", None)
-        .define("TTSORT_ENABLE_AVX512", None);
-    if is_msvc {
-        avx512.flag("/arch:AVX512");
-    } else {
-        avx512
-            .flag("-mavx512f")
-            .flag("-mavx512vl")
-            .flag("-mavx512dq")
-            .flag("-mavx512bw");
+impl BuildCtx {
+    fn base(&self) -> cc::Build {
+        let mut b = cc::Build::new();
+        // Always compile C kernels at -O3 so branchless constant-time codegen holds in debug builds.
+        b.include(self.root.join("include"))
+            .include(self.root.join("src"))
+            .opt_level(3)
+            .warnings(true);
+        if !self.is_msvc {
+            b.flag("-std=c99")
+                .flag("-fno-strict-aliasing")
+                .flag("-fvisibility=hidden")
+                .define("TTSORT_API", Some(""));
+        }
+        if self.no_alloc {
+            b.define("TTSORT_NO_MALLOC", None);
+        }
+        b
     }
-    avx512.compile("ttsort_avx512");
 
-    let mut avx2 = base_build(root, is_msvc, no_alloc);
-    avx2.file(root.join("src/ttsort_avx2.c"))
-        .define("TTSORT_ENABLE_AVX2", None);
-    if is_msvc {
-        avx2.flag("/arch:AVX2");
-    } else {
-        avx2.flag("-mavx2");
+    fn compile(&self, src: &str, lib: &str, flags: &[&str], defines: &[&str]) {
+        let mut b = self.base();
+        b.file(self.root.join(src));
+        for flag in flags {
+            b.flag(flag);
+        }
+        for def in defines {
+            b.define(def, None);
+        }
+        b.compile(lib);
     }
-    avx2.compile("ttsort_avx2");
 
-    let mut sse42 = base_build(root, is_msvc, no_alloc);
-    sse42
-        .file(root.join("src/ttsort_sse42.c"))
-        .define("TTSORT_ENABLE_SSE42", None);
-    if !is_msvc {
-        sse42.flag("-msse4.2");
+    fn compile_x86_backends(&self) {
+        let avx512_flags: &[&str] = if self.is_msvc {
+            &["/arch:AVX512"]
+        } else {
+            &["-mavx512f", "-mavx512vl", "-mavx512dq", "-mavx512bw"]
+        };
+        let avx2_flags: &[&str] = if self.is_msvc {
+            &["/arch:AVX2"]
+        } else {
+            &["-mavx2"]
+        };
+        let sse42_flags: &[&str] = if self.is_msvc { &[] } else { &["-msse4.2"] };
+
+        self.compile(
+            "src/ttsort_avx512.c",
+            "ttsort_avx512",
+            avx512_flags,
+            &["TTSORT_ENABLE_AVX2", "TTSORT_ENABLE_AVX512"],
+        );
+        self.compile(
+            "src/ttsort_avx2.c",
+            "ttsort_avx2",
+            avx2_flags,
+            &["TTSORT_ENABLE_AVX2"],
+        );
+        self.compile(
+            "src/ttsort_sse42.c",
+            "ttsort_sse42",
+            sse42_flags,
+            &["TTSORT_ENABLE_SSE42"],
+        );
     }
-    sse42.compile("ttsort_sse42");
 }
 
 fn main() {
-    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let ctx = BuildCtx {
+        root: PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")),
+        is_msvc: cc::Build::new().get_compiler().is_like_msvc(),
+        no_alloc: env::var_os("CARGO_FEATURE_ALLOC").is_none(),
+    };
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
-    let is_msvc = cc::Build::new().get_compiler().is_like_msvc();
-    let no_alloc = env::var_os("CARGO_FEATURE_ALLOC").is_none();
 
     let enable_x86_simd = arch == "x86_64" && !matches!(target_os.as_str(), "none" | "uefi");
     let enable_neon = arch == "aarch64" && features.split(',').any(|f| f == "neon");
     let enable_sve = arch == "aarch64"
         && matches!(target_os.as_str(), "linux" | "android" | "freebsd")
-        && !is_msvc
+        && !ctx.is_msvc
         && cc::Build::new()
             .is_flag_supported("-march=armv8-a+sve")
             .unwrap_or(false);
     let enable_rvv = arch == "riscv64"
-        && !is_msvc
+        && !ctx.is_msvc
         && (target_os == "linux" || features.split(',').any(|f| f == "v"))
         && cc::Build::new()
             .is_flag_supported("-march=rv64gcv")
@@ -111,12 +130,12 @@ fn main() {
     let enable_wasm128 = arch == "wasm32" && features.split(',').any(|f| f == "simd128");
 
     for rel in SOURCES {
-        println!("cargo:rerun-if-changed={}", root.join(rel).display());
+        println!("cargo:rerun-if-changed={}", ctx.root.join(rel).display());
     }
 
     // Acyclic archive order: dispatch -> ISA backends -> portable.
-    let mut dispatch = base_build(&root, is_msvc, no_alloc);
-    dispatch.file(root.join("src/ttsort_dispatch.c"));
+    let mut dispatch = ctx.base();
+    dispatch.file(ctx.root.join("src/ttsort_dispatch.c"));
     if enable_x86_simd {
         dispatch
             .define("TTSORT_ENABLE_SSE42", None)
@@ -139,37 +158,39 @@ fn main() {
     dispatch.compile("ttsort_dispatch");
 
     if enable_x86_simd {
-        compile_x86_backends(&root, is_msvc, no_alloc);
+        ctx.compile_x86_backends();
     } else if enable_neon || enable_sve {
         if enable_sve {
-            let mut sve = base_build(&root, is_msvc, no_alloc);
-            sve.file(root.join("src/ttsort_sve.c"))
-                .flag("-march=armv8-a+sve")
-                .define("TTSORT_ENABLE_SVE", None);
-            sve.compile("ttsort_sve");
+            ctx.compile(
+                "src/ttsort_sve.c",
+                "ttsort_sve",
+                &["-march=armv8-a+sve"],
+                &["TTSORT_ENABLE_SVE"],
+            );
         }
         if enable_neon {
-            let mut neon = base_build(&root, is_msvc, no_alloc);
-            neon.file(root.join("src/ttsort_neon.c"))
-                .define("TTSORT_ENABLE_NEON", None);
-            neon.compile("ttsort_neon");
+            ctx.compile(
+                "src/ttsort_neon.c",
+                "ttsort_neon",
+                &[],
+                &["TTSORT_ENABLE_NEON"],
+            );
         }
     } else if enable_rvv {
-        let mut rvv = base_build(&root, is_msvc, no_alloc);
-        rvv.file(root.join("src/ttsort_rvv.c"))
-            .flag("-march=rv64gcv")
-            .define("TTSORT_ENABLE_RVV", None);
-        rvv.compile("ttsort_rvv");
+        ctx.compile(
+            "src/ttsort_rvv.c",
+            "ttsort_rvv",
+            &["-march=rv64gcv"],
+            &["TTSORT_ENABLE_RVV"],
+        );
     } else if enable_wasm128 {
-        let mut wasm128 = base_build(&root, is_msvc, no_alloc);
-        wasm128
-            .file(root.join("src/ttsort_wasm128.c"))
-            .flag("-msimd128")
-            .define("TTSORT_ENABLE_WASM128", None);
-        wasm128.compile("ttsort_wasm128");
+        ctx.compile(
+            "src/ttsort_wasm128.c",
+            "ttsort_wasm128",
+            &["-msimd128"],
+            &["TTSORT_ENABLE_WASM128"],
+        );
     }
 
-    let mut portable = base_build(&root, is_msvc, no_alloc);
-    portable.file(root.join("src/ttsort_portable.c"));
-    portable.compile("ttsort_portable");
+    ctx.compile("src/ttsort_portable.c", "ttsort_portable", &[], &[]);
 }
