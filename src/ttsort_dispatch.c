@@ -1,5 +1,14 @@
-/* Runtime ISA dispatch across AVX-512, AVX2, SSE4.2, NEON, WASM SIMD128, and portable C99. */
+/* Runtime ISA dispatch across AVX-512, AVX2, SSE4.2, SVE, NEON, RVV, WASM SIMD128, and portable C99. */
 #include "ttsort_internal.h"
+#if (defined(__aarch64__) && defined(TTSORT_ENABLE_SVE)) || \
+    (defined(__riscv) && (__riscv_xlen == 64) && defined(TTSORT_ENABLE_RVV))
+#if defined(__linux__) || defined(__FreeBSD__)
+#include <sys/auxv.h>
+#ifndef AT_HWCAP
+#define AT_HWCAP 16
+#endif
+#endif
+#endif
 
 struct ttsort_vtable {
     const char *name;
@@ -137,6 +146,16 @@ static const struct ttsort_vtable vt_avx512 = MAKE_VTABLE_FULL("avx512", avx512)
 #ifdef TTSORT_ENABLE_NEON
 static const struct ttsort_vtable vt_neon = MAKE_VTABLE_FULL("neon", neon);
 #endif
+#ifdef TTSORT_ENABLE_SVE
+#ifdef TTSORT_ENABLE_NEON
+static const struct ttsort_vtable vt_sve = MAKE_VTABLE("sve", sve, sve, neon, neon, sve, neon, sve);
+#else
+static const struct ttsort_vtable vt_sve = MAKE_VTABLE("sve", sve, sve, portable, portable, sve, portable, sve);
+#endif
+#endif
+#ifdef TTSORT_ENABLE_RVV
+static const struct ttsort_vtable vt_rvv = MAKE_VTABLE("rvv", rvv, rvv, portable, rvv, rvv, portable, rvv);
+#endif
 #ifdef TTSORT_ENABLE_WASM128
 static const struct ttsort_vtable vt_wasm128 = MAKE_VTABLE_FULL("wasm128", wasm128);
 #endif
@@ -147,6 +166,27 @@ static void ttsort_init_int32(int32_t *x, long long n);
 static void ttsort_init_int64(int64_t *x, long long n);
 static void (*ttsort_fn_int32)(int32_t *, long long) = ttsort_init_int32;
 static void (*ttsort_fn_int64)(int64_t *, long long) = ttsort_init_int64;
+
+#if defined(__riscv) && (__riscv_xlen == 64) && defined(TTSORT_ENABLE_RVV) && defined(__linux__)
+struct ttsort_riscv_hwprobe {
+    int64_t key;
+    uint64_t value;
+};
+
+static inline long ttsort_riscv_hwprobe_call(struct ttsort_riscv_hwprobe *pairs, size_t count) {
+    register long a0 __asm__("a0") = (long)(uintptr_t)pairs;
+    register long a1 __asm__("a1") = (long)count;
+    register long a2 __asm__("a2") = 0;
+    register long a3 __asm__("a3") = 0;
+    register long a4 __asm__("a4") = 0;
+    register long a7 __asm__("a7") = 258; /* __NR_riscv_hwprobe */
+    __asm__ volatile("ecall"
+                     : "+r"(a0)
+                     : "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a7)
+                     : "memory");
+    return a0;
+}
+#endif
 
 #if (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)) && \
     (defined(__GNUC__) || defined(__clang__))
@@ -236,8 +276,48 @@ static const struct ttsort_vtable *ttsort_detect(void) {
 #endif
 #endif
 #elif defined(__aarch64__) || defined(_M_ARM64)
+#ifdef TTSORT_ENABLE_SVE
+#if defined(__linux__)
+    if ((getauxval(AT_HWCAP) & (1UL << 22)) && ttsort_sve_is_pow2_vl()) { /* HWCAP_SVE */
+        return &vt_sve;
+    }
+#elif defined(__FreeBSD__)
+    {
+        unsigned long hwcap = 0;
+        if (elf_aux_info(AT_HWCAP, &hwcap, sizeof hwcap) == 0 &&
+            (hwcap & (1UL << 22)) && ttsort_sve_is_pow2_vl()) {
+            return &vt_sve;
+        }
+    }
+#elif defined(__ARM_FEATURE_SVE)
+    if (ttsort_sve_is_pow2_vl()) {
+        return &vt_sve;
+    }
+#endif
+#endif
 #ifdef TTSORT_ENABLE_NEON
     return &vt_neon;
+#endif
+#elif defined(__riscv) && (__riscv_xlen == 64)
+#ifdef TTSORT_ENABLE_RVV
+#if defined(__riscv_v)
+    if (ttsort_rvv_is_pow2_vl()) {
+        return &vt_rvv;
+    }
+#elif defined(__linux__)
+    {
+        struct ttsort_riscv_hwprobe pair = { 4, 0 }; /* RISCV_HWPROBE_KEY_IMA_EXT_0 */
+        int has_v = 0;
+        if (ttsort_riscv_hwprobe_call(&pair, 1u) == 0) {
+            has_v = (pair.value & (1ULL << 2)) != 0ULL; /* RISCV_HWPROBE_IMA_V */
+        } else {
+            has_v = (getauxval(AT_HWCAP) & (1UL << ('v' - 'a'))) != 0UL;
+        }
+        if (has_v && ttsort_rvv_is_pow2_vl()) {
+            return &vt_rvv;
+        }
+    }
+#endif
 #endif
 #elif defined(__wasm_simd128__)
 #ifdef TTSORT_ENABLE_WASM128

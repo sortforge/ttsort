@@ -17,11 +17,15 @@ const SOURCES: &[&str] = &[
     "src/ttsort_128.inc",
     "src/ttsort_pub_sort.inc",
     "src/ttsort_vec128.inc",
+    "src/ttsort_vla_core.inc",
+    "src/ttsort_vla.inc",
     "src/ttsort_dispatch.c",
     "src/ttsort_sse42.c",
     "src/ttsort_avx2.c",
     "src/ttsort_avx512.c",
     "src/ttsort_neon.c",
+    "src/ttsort_sve.c",
+    "src/ttsort_rvv.c",
     "src/ttsort_wasm128.c",
     "src/ttsort_portable.c",
 ];
@@ -92,6 +96,18 @@ fn main() {
 
     let enable_x86_simd = arch == "x86_64" && !matches!(target_os.as_str(), "none" | "uefi");
     let enable_neon = arch == "aarch64" && features.split(',').any(|f| f == "neon");
+    let enable_sve = arch == "aarch64"
+        && matches!(target_os.as_str(), "linux" | "android" | "freebsd")
+        && !is_msvc
+        && cc::Build::new()
+            .is_flag_supported("-march=armv8-a+sve")
+            .unwrap_or(false);
+    let enable_rvv = arch == "riscv64"
+        && !is_msvc
+        && (target_os == "linux" || features.split(',').any(|f| f == "v"))
+        && cc::Build::new()
+            .is_flag_supported("-march=rv64gcv")
+            .unwrap_or(false);
     let enable_wasm128 = arch == "wasm32" && features.split(',').any(|f| f == "simd128");
 
     for rel in SOURCES {
@@ -106,8 +122,15 @@ fn main() {
             .define("TTSORT_ENABLE_SSE42", None)
             .define("TTSORT_ENABLE_AVX2", None)
             .define("TTSORT_ENABLE_AVX512", None);
-    } else if enable_neon {
-        dispatch.define("TTSORT_ENABLE_NEON", None);
+    } else if enable_neon || enable_sve {
+        if enable_neon {
+            dispatch.define("TTSORT_ENABLE_NEON", None);
+        }
+        if enable_sve {
+            dispatch.define("TTSORT_ENABLE_SVE", None);
+        }
+    } else if enable_rvv {
+        dispatch.define("TTSORT_ENABLE_RVV", None);
     } else if enable_wasm128 {
         dispatch
             .flag("-msimd128")
@@ -117,11 +140,26 @@ fn main() {
 
     if enable_x86_simd {
         compile_x86_backends(&root, is_msvc, no_alloc);
-    } else if enable_neon {
-        let mut neon = base_build(&root, is_msvc, no_alloc);
-        neon.file(root.join("src/ttsort_neon.c"))
-            .define("TTSORT_ENABLE_NEON", None);
-        neon.compile("ttsort_neon");
+    } else if enable_neon || enable_sve {
+        if enable_sve {
+            let mut sve = base_build(&root, is_msvc, no_alloc);
+            sve.file(root.join("src/ttsort_sve.c"))
+                .flag("-march=armv8-a+sve")
+                .define("TTSORT_ENABLE_SVE", None);
+            sve.compile("ttsort_sve");
+        }
+        if enable_neon {
+            let mut neon = base_build(&root, is_msvc, no_alloc);
+            neon.file(root.join("src/ttsort_neon.c"))
+                .define("TTSORT_ENABLE_NEON", None);
+            neon.compile("ttsort_neon");
+        }
+    } else if enable_rvv {
+        let mut rvv = base_build(&root, is_msvc, no_alloc);
+        rvv.file(root.join("src/ttsort_rvv.c"))
+            .flag("-march=rv64gcv")
+            .define("TTSORT_ENABLE_RVV", None);
+        rvv.compile("ttsort_rvv");
     } else if enable_wasm128 {
         let mut wasm128 = base_build(&root, is_msvc, no_alloc);
         wasm128
