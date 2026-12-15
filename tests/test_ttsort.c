@@ -1731,6 +1731,41 @@ static void check_large_thresholds(void) {
 
 static void check_all_backends_direct(void) {
     CHECK_BACKEND_SUITE(portable);
+    /* Exercise cache-oblivious recursive ORCompact levels on portable + all elem_bytes buckets
+     * with exact content & stability verification. */
+    {
+        uint32_t *pu32 = (uint32_t *)malloc(8192u * sizeof *pu32);
+        uint32_t *eu32 = (uint32_t *)malloc(8192u * sizeof *eu32);
+        uint64_t *pu64 = (uint64_t *)malloc(4096u * sizeof *pu64);
+        uint64_t *eu64 = (uint64_t *)malloc(4096u * sizeof *eu64);
+        uint8_t  *pmk  = (uint8_t *)malloc(8192u);
+        if (!pu32 || !eu32 || !pu64 || !eu64 || !pmk) fail("portable compact oom", 8192);
+        long long m32 = 0, m64 = 0;
+        for (long long i = 0; i < 8192; i++) {
+            pmk[i] = (uint8_t)((i * 37 + 1) & 1);
+            pu32[i] = (uint32_t)(i * 2654435761u + 17u);
+            if (pmk[i]) eu32[m32++] = pu32[i];
+            if (i < 4096) {
+                pu64[i] = (uint64_t)i * 0x9E3779B97F4A7C15ULL + 3ULL;
+                if (pmk[i]) eu64[m64++] = pu64[i];
+            }
+        }
+        if (ttsort_portable_compact_u32(pu32, pmk, 8192) != m32 ||
+            memcmp(pu32, eu32, (size_t)m32 * sizeof *pu32) != 0) {
+            fail("portable compact_u32 8K exact", 8192);
+        }
+        if (ttsort_portable_compact_u64(pu64, pmk, 4096) != m64 ||
+            memcmp(pu64, eu64, (size_t)m64 * sizeof *pu64) != 0) {
+            fail("portable compact_u64 4K exact", 4096);
+        }
+        const size_t ebs[] = { 16u, 32u, 64u, 128u, 256u, 512u, 600u };
+        for (size_t ei = 0; ei < sizeof(ebs) / sizeof(ebs[0]); ei++) {
+            long long cn = (ebs[ei] <= 32u) ? 1024 : (ebs[ei] <= 64u ? 512 : 256);
+            check_compact_exact_bytes(ttsort_portable_compact_bytes, cn, ebs[ei], 0u, pmk,
+                                      "portable compact_bytes rec exact");
+        }
+        free(pu32); free(eu32); free(pu64); free(eu64); free(pmk);
+    }
 #if defined(__aarch64__) && defined(__linux__) && defined(TTSORT_ENABLE_SVE)
     /* Same-process per-thread SVE VL transition test (128b <-> 256b <-> non-pow2 384b). */
     {
