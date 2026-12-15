@@ -15,6 +15,8 @@ const SOURCES: &[&str] = &[
     "src/ttsort_kv.inc",
     "src/ttsort_16.inc",
     "src/ttsort_128.inc",
+    "src/ttsort_pub_sort.inc",
+    "src/ttsort_vec128.inc",
     "src/ttsort_dispatch.c",
     "src/ttsort_avx2.c",
     "src/ttsort_avx512.c",

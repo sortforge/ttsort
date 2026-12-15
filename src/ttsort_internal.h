@@ -397,11 +397,7 @@ TTSORT_DEF_SMALL(ttsort_sort_small32, int32_t, ttsort_ct_minmax32)
 TTSORT_DEF_SMALL(ttsort_sort_small64, int64_t, ttsort_ct_minmax64)
 #undef TTSORT_DEF_SMALL
 
-#define TTSORT_DECL_BACKEND(B) \
-    TTSORT_INTERNAL void ttsort_##B##_int16(int16_t *x, long long n); \
-    TTSORT_INTERNAL void ttsort_##B##_int16_down(int16_t *x, long long n); \
-    TTSORT_INTERNAL void ttsort_##B##_uint16(uint16_t *x, long long n); \
-    TTSORT_INTERNAL void ttsort_##B##_uint16_down(uint16_t *x, long long n); \
+#define TTSORT_DECL_CORE(B) \
     TTSORT_INTERNAL void ttsort_##B##_int32(int32_t *x, long long n); \
     TTSORT_INTERNAL void ttsort_##B##_int32_down(int32_t *x, long long n); \
     TTSORT_INTERNAL void ttsort_##B##_uint32(uint32_t *x, long long n); \
@@ -414,10 +410,6 @@ TTSORT_DEF_SMALL(ttsort_sort_small64, int64_t, ttsort_ct_minmax64)
     TTSORT_INTERNAL void ttsort_##B##_uint64_down(uint64_t *x, long long n); \
     TTSORT_INTERNAL void ttsort_##B##_float64(double *x, long long n); \
     TTSORT_INTERNAL void ttsort_##B##_float64_down(double *x, long long n); \
-    TTSORT_INTERNAL void ttsort_##B##_uint128(ttsort_u128_t *x, long long n); \
-    TTSORT_INTERNAL void ttsort_##B##_uint128_down(ttsort_u128_t *x, long long n); \
-    TTSORT_INTERNAL void ttsort_##B##_int128(ttsort_i128_t *x, long long n); \
-    TTSORT_INTERNAL void ttsort_##B##_int128_down(ttsort_i128_t *x, long long n); \
     TTSORT_INTERNAL void ttsort_##B##_int32_topk(const int32_t *x, long long n, long long k, int32_t *out); \
     TTSORT_INTERNAL void ttsort_##B##_int32_topk_largest(const int32_t *x, long long n, long long k, int32_t *out); \
     TTSORT_INTERNAL void ttsort_##B##_uint32_topk(const uint32_t *x, long long n, long long k, uint32_t *out); \
@@ -429,10 +421,40 @@ TTSORT_DEF_SMALL(ttsort_sort_small64, int64_t, ttsort_ct_minmax64)
     TTSORT_INTERNAL void ttsort_##B##_uint64_topk(const uint64_t *x, long long n, long long k, uint64_t *out); \
     TTSORT_INTERNAL void ttsort_##B##_uint64_topk_largest(const uint64_t *x, long long n, long long k, uint64_t *out); \
     TTSORT_INTERNAL void ttsort_##B##_float64_topk(const double *x, long long n, long long k, double *out); \
-    TTSORT_INTERNAL void ttsort_##B##_float64_topk_largest(const double *x, long long n, long long k, double *out); \
+    TTSORT_INTERNAL void ttsort_##B##_float64_topk_largest(const double *x, long long n, long long k, double *out)
+
+#define TTSORT_DECL_PK32(B) \
+    TTSORT_INTERNAL void ttsort_##B##_topk_kv_f32_u32(const float *keys, const uint32_t *vals, long long n, long long k, \
+                                                      float *out_keys, uint32_t *out_vals, int largest, \
+                                                      void *scratch, size_t scratch_bytes); \
+    TTSORT_INTERNAL void ttsort_##B##_topk_kv_i32_u32(const int32_t *keys, const uint32_t *vals, long long n, long long k, \
+                                                      int32_t *out_keys, uint32_t *out_vals, int largest, \
+                                                      void *scratch, size_t scratch_bytes); \
+    TTSORT_INTERNAL void ttsort_##B##_argtopk_i32(const int32_t *keys, long long n, long long k, \
+                                                  uint64_t *out_idx, int largest, void *scratch, size_t scratch_bytes); \
+    TTSORT_INTERNAL void ttsort_##B##_argtopk_u32(const uint32_t *keys, long long n, long long k, \
+                                                  uint64_t *out_idx, int largest, void *scratch, size_t scratch_bytes); \
+    TTSORT_INTERNAL void ttsort_##B##_argtopk_f32(const float *keys, long long n, long long k, \
+                                                  uint64_t *out_idx, int largest, void *scratch, size_t scratch_bytes)
+
+#define TTSORT_DECL_S16(B) \
+    TTSORT_INTERNAL void ttsort_##B##_int16(int16_t *x, long long n); \
+    TTSORT_INTERNAL void ttsort_##B##_int16_down(int16_t *x, long long n); \
+    TTSORT_INTERNAL void ttsort_##B##_uint16(uint16_t *x, long long n); \
+    TTSORT_INTERNAL void ttsort_##B##_uint16_down(uint16_t *x, long long n)
+
+#define TTSORT_DECL_S128(B) \
+    TTSORT_INTERNAL void ttsort_##B##_uint128(ttsort_u128_t *x, long long n); \
+    TTSORT_INTERNAL void ttsort_##B##_uint128_down(ttsort_u128_t *x, long long n); \
+    TTSORT_INTERNAL void ttsort_##B##_int128(ttsort_i128_t *x, long long n); \
+    TTSORT_INTERNAL void ttsort_##B##_int128_down(ttsort_i128_t *x, long long n)
+
+#define TTSORT_DECL_CMP(B) \
     TTSORT_INTERNAL long long ttsort_##B##_compact_u32(uint32_t *x, const uint8_t *marks, long long n); \
     TTSORT_INTERNAL long long ttsort_##B##_compact_u64(uint64_t *x, const uint8_t *marks, long long n); \
-    TTSORT_INTERNAL long long ttsort_##B##_compact_bytes(void *buf, const uint8_t *marks, long long n, size_t elem_bytes); \
+    TTSORT_INTERNAL long long ttsort_##B##_compact_bytes(void *buf, const uint8_t *marks, long long n, size_t elem_bytes)
+
+#define TTSORT_DECL_SEL(B) \
     TTSORT_INTERNAL int16_t  ttsort_##B##_int16_select(const int16_t *x, long long n, long long k); \
     TTSORT_INTERNAL uint16_t ttsort_##B##_uint16_select(const uint16_t *x, long long n, long long k); \
     TTSORT_INTERNAL int32_t  ttsort_##B##_int32_select(const int32_t *x, long long n, long long k); \
@@ -440,7 +462,13 @@ TTSORT_DEF_SMALL(ttsort_sort_small64, int64_t, ttsort_ct_minmax64)
     TTSORT_INTERNAL float    ttsort_##B##_float32_select(const float *x, long long n, long long k); \
     TTSORT_INTERNAL int64_t  ttsort_##B##_int64_select(const int64_t *x, long long n, long long k); \
     TTSORT_INTERNAL uint64_t ttsort_##B##_uint64_select(const uint64_t *x, long long n, long long k); \
-    TTSORT_INTERNAL double   ttsort_##B##_float64_select(const double *x, long long n, long long k); \
+    TTSORT_INTERNAL double   ttsort_##B##_float64_select(const double *x, long long n, long long k)
+
+#define TTSORT_DECL_AUX(B) \
+    TTSORT_DECL_S16(B); \
+    TTSORT_DECL_S128(B); \
+    TTSORT_DECL_CMP(B); \
+    TTSORT_DECL_SEL(B); \
     TTSORT_INTERNAL void ttsort_##B##_kv_i32_u32(int32_t *keys, uint32_t *vals, long long n); \
     TTSORT_INTERNAL void ttsort_##B##_kv_i32_u32_down(int32_t *keys, uint32_t *vals, long long n); \
     TTSORT_INTERNAL void ttsort_##B##_kv_u32_u32(uint32_t *keys, uint32_t *vals, long long n); \
@@ -455,9 +483,6 @@ TTSORT_DEF_SMALL(ttsort_sort_small64, int64_t, ttsort_ct_minmax64)
     TTSORT_INTERNAL void ttsort_##B##_kv_f32_u64_down(float *keys, uint64_t *vals, long long n); \
     TTSORT_INTERNAL void ttsort_##B##_kv_f64_u64(double *keys, uint64_t *vals, long long n); \
     TTSORT_INTERNAL void ttsort_##B##_kv_f64_u64_down(double *keys, uint64_t *vals, long long n); \
-    TTSORT_INTERNAL void ttsort_##B##_topk_kv_f32_u32(const float *keys, const uint32_t *vals, long long n, long long k, \
-                                                      float *out_keys, uint32_t *out_vals, int largest, \
-                                                      void *scratch, size_t scratch_bytes); \
     TTSORT_INTERNAL void ttsort_##B##_topk_kv_f32_u64(const float *keys, const uint64_t *vals, long long n, long long k, \
                                                       float *out_keys, uint64_t *out_vals, int largest, \
                                                       void *scratch, size_t scratch_bytes); \
@@ -467,15 +492,6 @@ TTSORT_DEF_SMALL(ttsort_sort_small64, int64_t, ttsort_ct_minmax64)
     TTSORT_INTERNAL void ttsort_##B##_topk_kv_f64_u64(const double *keys, const uint64_t *vals, long long n, long long k, \
                                                       double *out_keys, uint64_t *out_vals, int largest, \
                                                       void *scratch, size_t scratch_bytes); \
-    TTSORT_INTERNAL void ttsort_##B##_topk_kv_i32_u32(const int32_t *keys, const uint32_t *vals, long long n, long long k, \
-                                                      int32_t *out_keys, uint32_t *out_vals, int largest, \
-                                                      void *scratch, size_t scratch_bytes); \
-    TTSORT_INTERNAL void ttsort_##B##_argtopk_i32(const int32_t *keys, long long n, long long k, \
-                                                  uint64_t *out_idx, int largest, void *scratch, size_t scratch_bytes); \
-    TTSORT_INTERNAL void ttsort_##B##_argtopk_u32(const uint32_t *keys, long long n, long long k, \
-                                                  uint64_t *out_idx, int largest, void *scratch, size_t scratch_bytes); \
-    TTSORT_INTERNAL void ttsort_##B##_argtopk_f32(const float *keys, long long n, long long k, \
-                                                  uint64_t *out_idx, int largest, void *scratch, size_t scratch_bytes); \
     TTSORT_INTERNAL void ttsort_##B##_argtopk_i64(const int64_t *keys, long long n, long long k, \
                                                   uint64_t *out_idx, int largest, void *scratch, size_t scratch_bytes); \
     TTSORT_INTERNAL void ttsort_##B##_argtopk_u64(const uint64_t *keys, long long n, long long k, \
@@ -494,6 +510,11 @@ TTSORT_DEF_SMALL(ttsort_sort_small64, int64_t, ttsort_ct_minmax64)
                                                   int descending, void *scratch, size_t scratch_bytes); \
     TTSORT_INTERNAL void ttsort_##B##_argsort_f64(const double *keys, long long n, uint64_t *out_idx, \
                                                   int descending, void *scratch, size_t scratch_bytes)
+
+#define TTSORT_DECL_BACKEND(B) \
+    TTSORT_DECL_CORE(B); \
+    TTSORT_DECL_PK32(B); \
+    TTSORT_DECL_AUX(B)
 
 TTSORT_DECL_BACKEND(portable);
 #ifdef TTSORT_ENABLE_AVX2

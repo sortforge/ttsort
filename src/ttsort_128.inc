@@ -3,12 +3,12 @@
  *
  * Uses a single signed-signed (int64_t lo, int64_t hi) lexicographical sorting
  * core with vectorized involutive pre/post XOR masks. O(1) stack, zero malloc,
- * 100% SIMD for all N across AVX-512 (4 lanes), AVX2 (2 lanes), ARM64 NEON
- * (2 lanes), and portable C99.
+ * 100% SIMD for all N across AVX-512 (4 lanes), AVX2 (2 lanes), NEON / SSE4.2 /
+ * WASM128 (2-lane SoA), and portable C99.
  *
  * Required macros before #include:
- *   S128_PFX      - symbol prefix (avx512, avx2, neon, portable)
- *   S128_BACKEND  - 1 (portable), 2 (avx2), 3 (avx512), 4 (neon)
+ *   S128_PFX      - symbol prefix (avx512, avx2, neon, sse42, wasm128, portable)
+ *   S128_BACKEND  - 1 (portable), 2 (avx2), 3 (avx512), 4 (neon), 5 (sse42), 6 (wasm128)
  */
 
 #define S128_CAT2(a, b) a##_##b
@@ -18,10 +18,12 @@
 #if defined(__GNUC__) || defined(__clang__)
 #define S128_AINLINE      static inline __attribute__((always_inline))
 #define S128_NO_PBLEND(v) __asm__("" : "+x"(v))
+#define S128_REG_ZMM(v)   __asm__("" : "+v"(v))
 #define S128_HIDE_COND(c) __asm__("" : "+r"(c))
 #else
 #define S128_AINLINE      static inline
 #define S128_NO_PBLEND(v) ((void)(v))
+#define S128_REG_ZMM(v)   ((void)(v))
 #define S128_HIDE_COND(c) ((void)(c))
 #endif
 
@@ -50,6 +52,17 @@ TTSORT_NOINLINE static void S128_FN(s128_xor)(int64_t *x, long long n,
     for (; i < n; i++) {
         uint64_t *dst = (uint64_t *)(x + 2 * i);
         vst1q_u64(dst, veorq_u64(vld1q_u64(dst), m));
+    }
+#elif S128_BACKEND == 5
+    __m128i m = _mm_set_epi64x((int64_t)hi_mask, (int64_t)lo_mask);
+    for (; i < n; i++) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(x + 2 * i));
+        _mm_storeu_si128((__m128i *)(x + 2 * i), _mm_xor_si128(v, m));
+    }
+#elif S128_BACKEND == 6
+    v128_t m = wasm_i64x2_make((int64_t)lo_mask, (int64_t)hi_mask);
+    for (; i < n; i++) {
+        wasm_v128_store(x + 2 * i, wasm_v128_xor(wasm_v128_load(x + 2 * i), m));
     }
 #endif
     TTSORT_NOVEC
@@ -92,17 +105,24 @@ S128_AINLINE __mmask8 S128_FN(s128_gt_mask)(__m512i a, __m512i b) {
 }
 
 S128_AINLINE void S128_FN(s128_mm)(__m512i *a, __m512i *b) {
-    __mmask8 sw = S128_FN(s128_gt_mask)(*a, *b);
-    __m512i na = _mm512_mask_mov_epi64(*a, sw, *b);
-    __m512i nb = _mm512_mask_mov_epi64(*b, sw, *a);
+    __m512i a0 = *a, b0 = *b;
+    S128_REG_ZMM(a0); S128_REG_ZMM(b0);
+    __mmask8 sw = S128_FN(s128_gt_mask)(a0, b0);
+    __m512i na = _mm512_mask_blend_epi64(sw, a0, b0);
+    __m512i nb = _mm512_mask_blend_epi64(sw, b0, a0);
+    S128_REG_ZMM(na); S128_REG_ZMM(nb);
     *a = na;
     *b = nb;
 }
 
 S128_AINLINE void S128_FN(s128_lane_step)(__m512i *v, __m512i p, __mmask8 hi) {
-    __mmask8 sw = (__mmask8)((S128_FN(s128_gt_mask)(*v, p) & ~hi) |
-                             (S128_FN(s128_gt_mask)(p, *v) & hi));
-    *v = _mm512_mask_mov_epi64(*v, sw, p);
+    __m512i v0 = *v;
+    S128_REG_ZMM(v0); S128_REG_ZMM(p);
+    __mmask8 sw = (__mmask8)((S128_FN(s128_gt_mask)(v0, p) & ~hi) |
+                             (S128_FN(s128_gt_mask)(p, v0) & hi));
+    __m512i nv = _mm512_mask_blend_epi64(sw, v0, p);
+    S128_REG_ZMM(nv);
+    *v = nv;
 }
 
 /* 4-lane bitonic merge (2 stages: d = 2, 1). */
@@ -157,46 +177,130 @@ S128_AINLINE void S128_FN(s128_sort_lane)(__m256i *v, int down) {
     S128_FN(s128_v_lane)(v, down);
 }
 
-#elif S128_BACKEND == 4
+#elif S128_BACKEND == 4 || S128_BACKEND == 5 || S128_BACKEND == 6
 #define S128_LANES 2
-#define S128_VEC   int64x2x2_t
-#define S128_LD(p)    vld2q_s64((p))
-#define S128_ST(p, v) vst2q_s64((p), (v))
+#if S128_BACKEND == 4
+#define S128_VEC         int64x2x2_t
+#define S128_LD(p)       vld2q_s64((p))
+#define S128_ST(p, v)    vst2q_s64((p), (v))
+#define S128_M64         uint64x2_t
+#define S128_LO(v)       ((v).val[0])
+#define S128_HI(v)       ((v).val[1])
+#define S128_GT64(a, b)  vcgtq_s64((a), (b))
+#define S128_EQ64(a, b)  vceqq_s64((a), (b))
+#define S128_OR64(a, b)  vorrq_u64((a), (b))
+#define S128_AND64(a, b) vandq_u64((a), (b))
+#define S128_SWAP64(v)   vextq_s64((v), (v), 1)
+#define S128_BSL64(m, t, f) vbslq_s64((m), (t), (f))
+#define S128_BSLM(m, t, f)  vbslq_u64((m), (t), (f))
+#define S128_HIMASK(down) veorq_u64(vcombine_u64(vdup_n_u64(0ULL), vdup_n_u64(0xFFFFFFFFFFFFFFFFULL)), \
+                                    vdupq_n_u64((down) ? 0xFFFFFFFFFFFFFFFFULL : 0ULL))
+#elif S128_BACKEND == 5
+typedef struct { __m128i lo; __m128i hi; } S128_FN(v2_t);
+#define S128_VEC S128_FN(v2_t)
+S128_AINLINE S128_VEC S128_FN(s128_ld2)(const int64_t *p) {
+    __m128i x0 = _mm_loadu_si128((const __m128i *)(p));
+    __m128i x1 = _mm_loadu_si128((const __m128i *)(p + 2));
+    S128_VEC r;
+    r.lo = _mm_unpacklo_epi64(x0, x1);
+    r.hi = _mm_unpackhi_epi64(x0, x1);
+    return r;
+}
+S128_AINLINE void S128_FN(s128_st2)(int64_t *p, S128_VEC v) {
+    _mm_storeu_si128((__m128i *)(p),     _mm_unpacklo_epi64(v.lo, v.hi));
+    _mm_storeu_si128((__m128i *)(p + 2), _mm_unpackhi_epi64(v.lo, v.hi));
+}
+S128_AINLINE __m128i S128_FN(s128_sel)(__m128i m, __m128i t, __m128i f) {
+    __m128i d = _mm_and_si128(_mm_xor_si128(f, t), m);
+    S128_NO_PBLEND(d);
+    return _mm_xor_si128(f, d);
+}
+#define S128_LD(p)       S128_FN(s128_ld2)((p))
+#define S128_ST(p, v)    S128_FN(s128_st2)((p), (v))
+#define S128_M64         __m128i
+#define S128_LO(v)       ((v).lo)
+#define S128_HI(v)       ((v).hi)
+#define S128_GT64(a, b)  _mm_cmpgt_epi64((a), (b))
+#define S128_EQ64(a, b)  _mm_cmpeq_epi64((a), (b))
+#define S128_OR64(a, b)  _mm_or_si128((a), (b))
+#define S128_AND64(a, b) _mm_and_si128((a), (b))
+#define S128_SWAP64(v)   _mm_shuffle_epi32((v), 0x4E)
+#define S128_BSL64(m, t, f) S128_FN(s128_sel)((m), (t), (f))
+#define S128_BSLM(m, t, f)  S128_FN(s128_sel)((m), (t), (f))
+#define S128_HIMASK(down) _mm_xor_si128(_mm_set_epi64x(-1LL, 0LL), _mm_set1_epi64x((down) ? -1LL : 0LL))
+#else /* S128_BACKEND == 6 */
+typedef struct { v128_t lo; v128_t hi; } S128_FN(v2_t);
+#define S128_VEC S128_FN(v2_t)
+S128_AINLINE S128_VEC S128_FN(s128_ld2)(const int64_t *p) {
+    v128_t x0 = wasm_v128_load(p), x1 = wasm_v128_load(p + 2);
+    S128_VEC r;
+    r.lo = wasm_i64x2_shuffle(x0, x1, 0, 2);
+    r.hi = wasm_i64x2_shuffle(x0, x1, 1, 3);
+    return r;
+}
+S128_AINLINE void S128_FN(s128_st2)(int64_t *p, S128_VEC v) {
+    wasm_v128_store(p,     wasm_i64x2_shuffle(v.lo, v.hi, 0, 2));
+    wasm_v128_store(p + 2, wasm_i64x2_shuffle(v.lo, v.hi, 1, 3));
+}
+#define S128_LD(p)       S128_FN(s128_ld2)((p))
+#define S128_ST(p, v)    S128_FN(s128_st2)((p), (v))
+#define S128_M64         v128_t
+#define S128_LO(v)       ((v).lo)
+#define S128_HI(v)       ((v).hi)
+#define S128_GT64(a, b)  wasm_i64x2_gt((a), (b))
+#define S128_EQ64(a, b)  wasm_i64x2_eq((a), (b))
+#define S128_OR64(a, b)  wasm_v128_or((a), (b))
+#define S128_AND64(a, b) wasm_v128_and((a), (b))
+#define S128_SWAP64(v)   wasm_i64x2_shuffle((v), (v), 1, 0)
+#define S128_BSL64(m, t, f) wasm_v128_bitselect((t), (f), (m))
+#define S128_BSLM(m, t, f)  wasm_v128_bitselect((t), (f), (m))
+#define S128_HIMASK(down) wasm_v128_xor(wasm_i64x2_make(0LL, -1LL), wasm_i64x2_splat((down) ? -1LL : 0LL))
+#endif
 
-S128_AINLINE uint64x2_t S128_FN(s128_gt_mask)(int64x2x2_t a, int64x2x2_t b) {
-    uint64x2_t hi_gt = vcgtq_s64(a.val[1], b.val[1]);
-    uint64x2_t hi_eq = vceqq_s64(a.val[1], b.val[1]);
-    uint64x2_t lo_gt = vcgtq_s64(a.val[0], b.val[0]);
-    return vorrq_u64(hi_gt, vandq_u64(hi_eq, lo_gt));
+S128_AINLINE S128_M64 S128_FN(s128_gt_mask)(S128_VEC a, S128_VEC b) {
+    S128_M64 hi_gt = S128_GT64(S128_HI(a), S128_HI(b));
+    S128_M64 hi_eq = S128_EQ64(S128_HI(a), S128_HI(b));
+    S128_M64 lo_gt = S128_GT64(S128_LO(a), S128_LO(b));
+    return S128_OR64(hi_gt, S128_AND64(hi_eq, lo_gt));
 }
 
-S128_AINLINE void S128_FN(s128_mm)(int64x2x2_t *a, int64x2x2_t *b) {
-    uint64x2_t m = S128_FN(s128_gt_mask)(*a, *b);
-    int64x2_t na0 = vbslq_s64(m, b->val[0], a->val[0]);
-    int64x2_t nb0 = vbslq_s64(m, a->val[0], b->val[0]);
-    int64x2_t na1 = vbslq_s64(m, b->val[1], a->val[1]);
-    int64x2_t nb1 = vbslq_s64(m, a->val[1], b->val[1]);
-    a->val[0] = na0; b->val[0] = nb0;
-    a->val[1] = na1; b->val[1] = nb1;
+S128_AINLINE void S128_FN(s128_mm)(S128_VEC *a, S128_VEC *b) {
+    S128_M64 m = S128_FN(s128_gt_mask)(*a, *b);
+    S128_VEC na, nb;
+    S128_LO(na) = S128_BSL64(m, S128_LO(*b), S128_LO(*a));
+    S128_LO(nb) = S128_BSL64(m, S128_LO(*a), S128_LO(*b));
+    S128_HI(na) = S128_BSL64(m, S128_HI(*b), S128_HI(*a));
+    S128_HI(nb) = S128_BSL64(m, S128_HI(*a), S128_HI(*b));
+    *a = na;
+    *b = nb;
 }
 
 /* 2-lane bitonic merge & sort (1 stage: d = 1). */
-S128_AINLINE void S128_FN(s128_v_lane)(int64x2x2_t *v, int down) {
-    static const uint64_t m1[2] = {0ULL, 0xFFFFFFFFFFFFFFFFULL};
-    uint64x2_t hi = veorq_u64(vld1q_u64(m1),
-                              vdupq_n_u64(down ? 0xFFFFFFFFFFFFFFFFULL : 0ULL));
-    int64x2x2_t p;
-    p.val[0] = vextq_s64(v->val[0], v->val[0], 1);
-    p.val[1] = vextq_s64(v->val[1], v->val[1], 1);
-    uint64x2_t sw = vbslq_u64(hi, S128_FN(s128_gt_mask)(p, *v),
-                                  S128_FN(s128_gt_mask)(*v, p));
-    v->val[0] = vbslq_s64(sw, p.val[0], v->val[0]);
-    v->val[1] = vbslq_s64(sw, p.val[1], v->val[1]);
+S128_AINLINE void S128_FN(s128_v_lane)(S128_VEC *v, int down) {
+    S128_M64 hi = S128_HIMASK(down);
+    S128_VEC p;
+    S128_LO(p) = S128_SWAP64(S128_LO(*v));
+    S128_HI(p) = S128_SWAP64(S128_HI(*v));
+    S128_M64 sw = S128_BSLM(hi, S128_FN(s128_gt_mask)(p, *v),
+                                S128_FN(s128_gt_mask)(*v, p));
+    S128_LO(*v) = S128_BSL64(sw, S128_LO(p), S128_LO(*v));
+    S128_HI(*v) = S128_BSL64(sw, S128_HI(p), S128_HI(*v));
 }
 
-S128_AINLINE void S128_FN(s128_sort_lane)(int64x2x2_t *v, int down) {
+S128_AINLINE void S128_FN(s128_sort_lane)(S128_VEC *v, int down) {
     S128_FN(s128_v_lane)(v, down);
 }
+#undef S128_M64
+#undef S128_LO
+#undef S128_HI
+#undef S128_GT64
+#undef S128_EQ64
+#undef S128_OR64
+#undef S128_AND64
+#undef S128_SWAP64
+#undef S128_BSL64
+#undef S128_BSLM
+#undef S128_HIMASK
 
 #else
 #define S128_LANES 1
@@ -399,6 +503,7 @@ void S128_FN(int128_down)(ttsort_i128_t *x, long long n) {
 #undef S128_FN
 #undef S128_AINLINE
 #undef S128_NO_PBLEND
+#undef S128_REG_ZMM
 #undef S128_HIDE_COND
 #undef S128_LANES
 #ifdef S128_VEC

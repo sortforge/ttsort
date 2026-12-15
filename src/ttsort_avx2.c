@@ -117,6 +117,9 @@ static inline void tt64_tail_store(int64_t *ptr, long long rem, __m256i v) {
 #define VPM_MM                MINMAX32
 #define VPM_REV   REV8_I32
 #define VPM_LANES 8
+#if defined(TTSORT_NO_MALLOC) && TTSORT_MAX_STACK_BYTES < 4096
+#define VPM_REVERSE_ONLY 1
+#endif
 #include "ttsort_vpm.inc"
 
 #define VPM_PFX   tt64
@@ -585,6 +588,7 @@ TTSORT_NOINLINE static void tt256_permute_32B_inplace(unsigned char *buf, long l
 }
 #endif
 
+#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
 static void tt32_vmerge_transpose(int32_t *tmp, int32_t *out, long long M, long long M_tot, long long rb, int down) {
     if (M == 8) {
         __m256i r0 = LOAD(tmp + 0),  r1 = LOAD(tmp + 8),  r2 = LOAD(tmp + 16), r3 = LOAD(tmp + 24);
@@ -702,6 +706,7 @@ TTSORT_NOINLINE static void tt32_vpm_finish_buf(int32_t *x, int32_t *tmp, long l
     }
     tt32_vmerge_transpose(tmp, x, M, M, 0, down);
 }
+#endif
 
 #if TTSORT_MAX_STACK_BYTES >= 4096
 TTSORT_NOINLINE static void tt32_vpm_leaf_small(int32_t *x, long long n, int down) {
@@ -883,10 +888,7 @@ TTSORT_NOINLINE static void tt32_V_pow2(int32_t *x, long long n, int down) {
 }
 
 TTSORT_NOINLINE static void tt32_sort_pow2(int32_t *x, long long n, int down) {
-    if (n <= 1) return;
-    if (n == 2)   { if (!down) SCALAR_MINMAX32(x[0], x[1]); else SCALAR_MINMAX32(x[1], x[0]); return; }
-    if (n == 4)   { ttsort_sort_small32(x, 4); if (down) tt32_reverse(x, 4); return; }
-    if (n == 8)   { __m256i v = tt32_sort_8_reg(LOAD(x)); if (down) v = REV8_I32(v); STORE(x, v); return; }
+    if (n <= 8)   { __m256i v = tt32_sort_8_reg(LOAD(x)); if (down) v = REV8_I32(v); STORE(x, v); return; }
     if (n == 16)  { tt32_sort_16_up(x); if (down) tt32_reverse(x, 16); return; }
     if (n == 32)  { tt32_sort_32_up(x); if (down) tt32_reverse(x, 32); return; }
     if (n == 64)  { tt32_sort_64_up(x); if (down) tt32_reverse(x, 64); return; }
@@ -922,13 +924,30 @@ static inline void tt32_pad_out(int32_t *x, const int32_t *buf, long long n) {
     STORE(x + n - 8, LOAD(buf + n - 8));
 }
 
-static void tt32_sort_3q2(int32_t *x, long long q) {
-    long long r = q >> 2;
-    tt32_sort_pow2(x, 4 * r, 1);
-    tt32_sort_pow2(x + 4 * r, 2 * r, 0);
-    tt32_3stage_6_up(x, r, r);
-    for (int i = 0; i < 6; i++) tt32_V_pow2(x + i * r, r, 0);
+static inline __m256i tt32_float_flip_vec(__m256i v) {
+    return _mm256_xor_si256(v, _mm256_srli_epi32(_mm256_srai_epi32(v, 31), 1));
 }
+
+#define PUB_PFX           tt32
+#define PUB_B             avx2
+#define PUB_BITS          32
+#define PUB_VEC           __m256i
+#define PUB_LANES         8
+#define PUB_LOAD          LOAD
+#define PUB_STORE         STORE
+#define PUB_SET1          _mm256_set1_epi32
+#define PUB_XOR           _mm256_xor_si256
+#define PUB_FLOAT_FLIP    tt32_float_flip_vec
+#define PUB_DOWN_POW2_MIN 8
+#define PUB_Q_INIT        128
+#define PUB_3Q4_MIN_N     1024
+#define PUB_SORT_POW2     tt32_sort_pow2
+#define PUB_V_POW2        tt32_V_pow2
+#define PUB_3STAGE_6_UP   tt32_3stage_6_up
+#define PUB_3STAGE_6_DOWN tt32_3stage_6_down
+#define PUB_V_SORT        tt32_V_sort
+#define PUB_REVERSE       tt32_reverse
+#include "ttsort_pub_sort.inc"
 
 TTSORT_NOINLINE static void tt32_sort_pad(int32_t *x, long long n, long long cap) {
     TTSORT_ALIGN64 int32_t buf[256];
@@ -959,72 +978,7 @@ void ttsort_avx2_int32(int32_t *x, long long n) {
     if (n < 128)  { tt32_sort_pad(x, n, 128); return; }
     if (n >= 161 && n < 192)  { tt32_sort_pad(x, n, 192); return; }
     if (n >= 193 && n < 256)  { tt32_sort_pad(x, n, 256); return; }
-
-    long long q = 128;
-    while (q < n - q) q <<= 1;
-    if (n == q + (q >> 1)) {
-        tt32_sort_3q2(x, q);
-        return;
-    }
-    if (n >= 1024 && n <= q + (q >> 1) + (q >> 2)) {
-        long long m = (q >> 1) + (q >> 2);
-        long long r = q >> 3;
-        tt32_sort_pow2(x, 4 * r, 0);
-        tt32_sort_pow2(x + 4 * r, 2 * r, 1);
-        tt32_3stage_6_down(x, r);
-        for (int i = 0; i < 6; i++) tt32_V_pow2(x + i * r, r, 1);
-        ttsort_avx2_int32(x + m, n - m);
-    } else {
-        tt32_sort_pow2(x, q, 1);
-        ttsort_avx2_int32(x + q, n - q);
-    }
-    tt32_V_sort(x, q, n);
-}
-
-void ttsort_avx2_int32_down(int32_t *x, long long n) {
-    if (n <= 1) return;
-    if (!(n & (n - 1)) && n >= 8) { tt32_sort_pow2(x, n, 1); return; }
-    ttsort_avx2_int32(x, n);
-    tt32_reverse(x, n);
-}
-
-void ttsort_avx2_uint32(uint32_t *x, long long n) {
-    if (n <= 1) return;
-    __m256i sign = _mm256_set1_epi32((int32_t)0x80000000u);
-    long long i = 0;
-    for (; i + 8 <= n; i += 8) STORE(x + i, _mm256_xor_si256(LOAD(x + i), sign));
-    TTSORT_NOVEC
-    for (; i < n; i++) x[i] ^= 0x80000000u;
-    ttsort_avx2_int32((int32_t *)x, n);
-    for (i = 0; i + 8 <= n; i += 8) STORE(x + i, _mm256_xor_si256(LOAD(x + i), sign));
-    TTSORT_NOVEC
-    for (; i < n; i++) x[i] ^= 0x80000000u;
-}
-void ttsort_avx2_uint32_down(uint32_t *x, long long n) {
-    if (n <= 1) return;
-    ttsort_avx2_uint32(x, n);
-    tt32_reverse((int32_t *)x, n);
-}
-
-static inline void tt32_float_flip(float *x, long long n) {
-    long long i = 0;
-    for (; i + 8 <= n; i += 8) {
-        __m256i v = LOAD(x + i);
-        __m256i m = _mm256_srli_epi32(_mm256_srai_epi32(v, 31), 1);
-        STORE(x + i, _mm256_xor_si256(v, m));
-    }
-    ttsort_flip_f32_scalar(x, i, n);
-}
-void ttsort_avx2_float32(float *x, long long n) {
-    if (n <= 1) return;
-    tt32_float_flip(x, n);
-    ttsort_avx2_int32((int32_t *)x, n);
-    tt32_float_flip(x, n);
-}
-void ttsort_avx2_float32_down(float *x, long long n) {
-    if (n <= 1) return;
-    ttsort_avx2_float32(x, n);
-    tt32_reverse((int32_t *)x, n);
+    tt32_sort_tail(x, n);
 }
 
 #define LM_PFX        tt64
@@ -1337,6 +1291,7 @@ static void tt64_vmerge_transpose_ip(int64_t *x, long long M, int down) {
 }
 #endif
 
+#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
 static void tt64_vmerge_transpose(int64_t *tmp, int64_t *out, long long M, long long M_tot, long long rb, int down) {
     if (M == 8) {
         __m256i x0 = LOAD(tmp + 0),  x1 = LOAD(tmp + 4),  x2 = LOAD(tmp + 8),  x3 = LOAD(tmp + 12);
@@ -1376,6 +1331,7 @@ static void tt64_vmerge_transpose(int64_t *tmp, int64_t *out, long long M, long 
     }
     for (int i = 0; i < 8; i++) tt64_vmerge_transpose(tmp + p * i, out, P, M_tot, rb + P * i, down);
 }
+#endif
 
 #define DEF_TT64_R_1ST2(NAME, R_MACRO) \
 TTSORT_NOINLINE static void NAME(int64_t *src, int64_t *dst, long long M) { \
@@ -1413,6 +1369,7 @@ DEF_TT64_R_2ST4(tt64_r2_2st4, TT64_R2)
 #undef DEF_TT64_R_1ST2
 #undef DEF_TT64_R_2ST4
 
+#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
 TTSORT_NOINLINE static void tt64_vpm_finish_buf(int64_t *x, int64_t *tmp, long long M, int down) {
     tt64_vpm_vsort(x, M);
     int ctz = ttsort_ctz64((uint64_t)M);
@@ -1438,6 +1395,7 @@ TTSORT_NOINLINE static void tt64_vpm_finish_buf(int64_t *x, int64_t *tmp, long l
     tt64_r2_3st8(x, tmp, M);
     for (int i = 0; i < 8; i++) tt64_vmerge_transpose(tmp + p * i, x, P, M, P * i, down);
 }
+#endif
 
 #ifdef TTSORT_NO_MALLOC
 TTSORT_NOINLINE static void tt64_vpm_finish_ip(int64_t *x, long long M, int down) {
@@ -1568,9 +1526,7 @@ TTSORT_NOINLINE static void tt64_V_pow2(int64_t *x, long long n, int down) {
 }
 
 TTSORT_NOINLINE static void tt64_sort_pow2(int64_t *x, long long n, int down) {
-    if (n <= 1) return;
-    if (n == 2)   { if (!down) SCALAR_MINMAX64(x[0], x[1]); else SCALAR_MINMAX64(x[1], x[0]); return; }
-    if (n == 4)   { ttsort_sort_small64(x, 4); if (down) tt64_reverse(x, 4); return; }
+    if (n <= 4)   { ttsort_sort_small64(x, 4); if (down) tt64_reverse(x, 4); return; }
     if (n == 8)   { tt64_sort_8(x, down); return; }
     if (n == 16)  { tt64_sort_16(x, down); return; }
     if (n == 32)  { tt64_sort_32(x, down); return; }
@@ -1613,6 +1569,31 @@ TTSORT_NOINLINE static void tt64_sort_pad(int64_t *x, long long n, long long cap
     ttsort_secure_zero(buf, (size_t)cap * sizeof *buf);
 }
 
+static inline __m256i tt64_float_flip_vec(__m256i v) {
+    return _mm256_xor_si256(v, _mm256_srli_epi64(_mm256_cmpgt_epi64(_mm256_setzero_si256(), v), 1));
+}
+
+#define PUB_PFX           tt64
+#define PUB_B             avx2
+#define PUB_BITS          64
+#define PUB_VEC           __m256i
+#define PUB_LANES         4
+#define PUB_LOAD          LOAD
+#define PUB_STORE         STORE
+#define PUB_SET1          _mm256_set1_epi64x
+#define PUB_XOR           _mm256_xor_si256
+#define PUB_FLOAT_FLIP    tt64_float_flip_vec
+#define PUB_DOWN_POW2_MIN 8
+#define PUB_Q_INIT        64
+#define PUB_3Q4_MIN_N     512
+#define PUB_SORT_POW2     tt64_sort_pow2
+#define PUB_V_POW2        tt64_V_pow2
+#define PUB_3STAGE_6_UP   tt64_3stage_6_up
+#define PUB_3STAGE_6_DOWN tt64_3stage_6_down
+#define PUB_V_SORT        tt64_V_sort
+#define PUB_REVERSE       tt64_reverse
+#include "ttsort_pub_sort.inc"
+
 void ttsort_avx2_int64(int64_t *x, long long n) {
     if (n <= 1) return;
     if (!(n & (n - 1))) {
@@ -1631,77 +1612,7 @@ void ttsort_avx2_int64(int64_t *x, long long n) {
     if (n < 64)   { tt64_sort_pad(x, n, 64); return; }
     if (n >= 97 && n < 128)  { tt64_sort_pad(x, n, 128); return; }
     if (n >= 193 && n < 256) { tt64_sort_pad(x, n, 256); return; }
-
-    long long q = 64;
-    while (q < n - q) q <<= 1;
-    if (n == q + (q >> 1)) {
-        long long r = q >> 2;
-        tt64_sort_pow2(x, 4 * r, 1);
-        tt64_sort_pow2(x + 4 * r, 2 * r, 0);
-        tt64_3stage_6_up(x, r, r);
-        for (int i = 0; i < 6; i++) tt64_V_pow2(x + i * r, r, 0);
-        return;
-    }
-    if (n >= 512 && n <= q + (q >> 1) + (q >> 2)) {
-        long long m = (q >> 1) + (q >> 2);
-        long long r = q >> 3;
-        tt64_sort_pow2(x, 4 * r, 0);
-        tt64_sort_pow2(x + 4 * r, 2 * r, 1);
-        tt64_3stage_6_down(x, r);
-        for (int i = 0; i < 6; i++) tt64_V_pow2(x + i * r, r, 1);
-        ttsort_avx2_int64(x + m, n - m);
-    } else {
-        tt64_sort_pow2(x, q, 1);
-        ttsort_avx2_int64(x + q, n - q);
-    }
-    tt64_V_sort(x, q, n);
-}
-
-void ttsort_avx2_int64_down(int64_t *x, long long n) {
-    if (n <= 1) return;
-    if (!(n & (n - 1)) && n >= 8) { tt64_sort_pow2(x, n, 1); return; }
-    ttsort_avx2_int64(x, n);
-    tt64_reverse(x, n);
-}
-
-void ttsort_avx2_uint64(uint64_t *x, long long n) {
-    if (n <= 1) return;
-    __m256i sign = _mm256_set1_epi64x((int64_t)0x8000000000000000ULL);
-    long long i = 0;
-    for (; i + 4 <= n; i += 4) STORE(x + i, _mm256_xor_si256(LOAD(x + i), sign));
-    TTSORT_NOVEC
-    for (; i < n; i++) x[i] ^= 0x8000000000000000ULL;
-    ttsort_avx2_int64((int64_t *)x, n);
-    for (i = 0; i + 4 <= n; i += 4) STORE(x + i, _mm256_xor_si256(LOAD(x + i), sign));
-    TTSORT_NOVEC
-    for (; i < n; i++) x[i] ^= 0x8000000000000000ULL;
-}
-void ttsort_avx2_uint64_down(uint64_t *x, long long n) {
-    if (n <= 1) return;
-    ttsort_avx2_uint64(x, n);
-    tt64_reverse((int64_t *)x, n);
-}
-
-static inline void tt64_float_flip(double *x, long long n) {
-    __m256i zero = _mm256_setzero_si256();
-    long long i = 0;
-    for (; i + 4 <= n; i += 4) {
-        __m256i v = LOAD(x + i);
-        __m256i m = _mm256_srli_epi64(_mm256_cmpgt_epi64(zero, v), 1);
-        STORE(x + i, _mm256_xor_si256(v, m));
-    }
-    ttsort_flip_f64_scalar(x, i, n);
-}
-void ttsort_avx2_float64(double *x, long long n) {
-    if (n <= 1) return;
-    tt64_float_flip(x, n);
-    ttsort_avx2_int64((int64_t *)x, n);
-    tt64_float_flip(x, n);
-}
-void ttsort_avx2_float64_down(double *x, long long n) {
-    if (n <= 1) return;
-    ttsort_avx2_float64(x, n);
-    tt64_reverse((int64_t *)x, n);
+    tt64_sort_tail(x, n);
 }
 
 #ifndef TTSORT_SUPERCOP_ONLY
@@ -1719,47 +1630,10 @@ static inline void tt32_sort_pow2_asc_tk(int32_t *p, long long n)  { tt32_sort_p
 static inline void tt32_sort_pow2_desc_tk(int32_t *p, long long n) { tt32_sort_pow2(p, n, 1); }
 static inline void tt32_merge_pow2_asc_tk(int32_t *p, long long n) { tt32_V_pow2(p, n, 0); }
 
-#define TOPK_PFX            tt32
-#define TOPK_TY             int32_t
-#define TOPK_UTY            uint32_t
-#define TOPK_VEC            __m256i
-#define TOPK_LANES          8
-#define TOPK_MAX            INT32_MAX
-#define TOPK_LOAD           LOAD
-#define TOPK_STORE          STORE
-#define TOPK_SET1           _mm256_set1_epi32
-#define TOPK_XOR            _mm256_xor_si256
-#define TOPK_MM             MINMAX32
-#define TOPK_VMIN           MIN32_AVX2
-#define TOPK_SCALAR_MM      ttsort_ct_minmax32
-#define TOPK_SORT_FULL      ttsort_avx2_int32
-#define TOPK_SORT_POW2_ASC  tt32_sort_pow2_asc_tk
-#define TOPK_SORT_POW2_DESC tt32_sort_pow2_desc_tk
-#define TOPK_MERGE_POW2_ASC tt32_merge_pow2_asc_tk
-#define TOPK_MERGE_MIN(acc, blk, B) \
-    for (long long tt_i = 0; tt_i < (B); tt_i += 8) \
-        STORE((acc) + tt_i, _mm256_min_epi32(LOAD((acc) + tt_i), LOAD((blk) + tt_i)))
-#if TTSORT_MAX_STACK_BYTES >= 8192
-#define TOPK_STACK_MAX_B    1024
-#elif TTSORT_MAX_STACK_BYTES >= 4096
-#define TOPK_STACK_MAX_B    256
-#else
-#define TOPK_STACK_MAX_B    64
-#endif
-#define TOPK_PUB_SMALL      ttsort_avx2_int32_topk
-#define TOPK_PUB_LARGE      ttsort_avx2_int32_topk_largest
-#define TOPK_PUB_U_SMALL    ttsort_avx2_uint32_topk
-#define TOPK_PUB_U_LARGE    ttsort_avx2_uint32_topk_largest
-#define TOPK_MASK_ZERO      0u
-#define TOPK_MASK_ONES      0xFFFFFFFFu
-#define TOPK_MASK_SIGN      0x80000000u
-#define TOPK_MASK_SIGN_INV  0x7FFFFFFFu
-#include "ttsort_topk_vec.inc"
-
 static inline __m256i tt32_f32_flip_v(__m256i v) {
     return _mm256_xor_si256(v, _mm256_srli_epi32(_mm256_srai_epi32(v, 31), 1));
 }
-#define TOPK_PFX            tt32f
+#define TOPK_PFX            tt32
 #define TOPK_TY             int32_t
 #define TOPK_UTY            uint32_t
 #define TOPK_FLOAT_TY       float
@@ -1789,61 +1663,26 @@ static inline __m256i tt32_f32_flip_v(__m256i v) {
 #else
 #define TOPK_STACK_MAX_B    64
 #endif
-#define TOPK_PUB_SMALL      ttsort_avx2_float32_topk
-#define TOPK_PUB_LARGE      ttsort_avx2_float32_topk_largest
+#define TOPK_PUB_SMALL      ttsort_avx2_int32_topk
+#define TOPK_PUB_LARGE      ttsort_avx2_int32_topk_largest
+#define TOPK_PUB_U_SMALL    ttsort_avx2_uint32_topk
+#define TOPK_PUB_U_LARGE    ttsort_avx2_uint32_topk_largest
+#define TOPK_PUB_F_SMALL    ttsort_avx2_float32_topk
+#define TOPK_PUB_F_LARGE    ttsort_avx2_float32_topk_largest
 #define TOPK_MASK_ZERO      0u
 #define TOPK_MASK_ONES      0xFFFFFFFFu
+#define TOPK_MASK_SIGN      0x80000000u
+#define TOPK_MASK_SIGN_INV  0x7FFFFFFFu
 #include "ttsort_topk_vec.inc"
 
 static inline void tt64_sort_pow2_asc_tk(int64_t *p, long long n)  { tt64_sort_pow2(p, n, 0); }
 static inline void tt64_sort_pow2_desc_tk(int64_t *p, long long n) { tt64_sort_pow2(p, n, 1); }
 static inline void tt64_merge_pow2_asc_tk(int64_t *p, long long n) { tt64_V_pow2(p, n, 0); }
 
-#define TOPK_PFX            tt64
-#define TOPK_TY             int64_t
-#define TOPK_UTY            uint64_t
-#define TOPK_VEC            __m256i
-#define TOPK_LANES          4
-#define TOPK_MAX            INT64_MAX
-#define TOPK_LOAD           LOAD
-#define TOPK_STORE          STORE
-#define TOPK_SET1           _mm256_set1_epi64x
-#define TOPK_XOR            _mm256_xor_si256
-#define TOPK_MM             MINMAX64
-#define TOPK_VMIN           MIN64_XOR
-#define TOPK_SCALAR_MM      ttsort_ct_minmax64
-#define TOPK_SORT_FULL      ttsort_avx2_int64
-#define TOPK_SORT_POW2_ASC  tt64_sort_pow2_asc_tk
-#define TOPK_SORT_POW2_DESC tt64_sort_pow2_desc_tk
-#define TOPK_MERGE_POW2_ASC tt64_merge_pow2_asc_tk
-#define TOPK_MERGE_MIN(acc, blk, B) \
-    for (long long tt_i = 0; tt_i < (B); tt_i += 4) { \
-        __m256i tt_a = LOAD((acc) + tt_i), tt_b = LOAD((blk) + tt_i); \
-        MIN64_XOR(tt_a, tt_b); \
-        STORE((acc) + tt_i, tt_a); \
-    }
-#if TTSORT_MAX_STACK_BYTES >= 8192
-#define TOPK_STACK_MAX_B    512
-#elif TTSORT_MAX_STACK_BYTES >= 4096
-#define TOPK_STACK_MAX_B    128
-#else
-#define TOPK_STACK_MAX_B    32
-#endif
-#define TOPK_PUB_SMALL      ttsort_avx2_int64_topk
-#define TOPK_PUB_LARGE      ttsort_avx2_int64_topk_largest
-#define TOPK_PUB_U_SMALL    ttsort_avx2_uint64_topk
-#define TOPK_PUB_U_LARGE    ttsort_avx2_uint64_topk_largest
-#define TOPK_MASK_ZERO      0ULL
-#define TOPK_MASK_ONES      0xFFFFFFFFFFFFFFFFULL
-#define TOPK_MASK_SIGN      0x8000000000000000ULL
-#define TOPK_MASK_SIGN_INV  0x7FFFFFFFFFFFFFFFULL
-#define TOPK_PREFER_2X_K4
-#include "ttsort_topk_vec.inc"
-
 static inline __m256i tt64_f64_flip_v(__m256i v) {
     return _mm256_xor_si256(v, _mm256_srli_epi64(_mm256_cmpgt_epi64(_mm256_setzero_si256(), v), 1));
 }
-#define TOPK_PFX            tt64f
+#define TOPK_PFX            tt64
 #define TOPK_TY             int64_t
 #define TOPK_UTY            uint64_t
 #define TOPK_FLOAT_TY       double
@@ -1876,10 +1715,16 @@ static inline __m256i tt64_f64_flip_v(__m256i v) {
 #else
 #define TOPK_STACK_MAX_B    32
 #endif
-#define TOPK_PUB_SMALL      ttsort_avx2_float64_topk
-#define TOPK_PUB_LARGE      ttsort_avx2_float64_topk_largest
+#define TOPK_PUB_SMALL      ttsort_avx2_int64_topk
+#define TOPK_PUB_LARGE      ttsort_avx2_int64_topk_largest
+#define TOPK_PUB_U_SMALL    ttsort_avx2_uint64_topk
+#define TOPK_PUB_U_LARGE    ttsort_avx2_uint64_topk_largest
+#define TOPK_PUB_F_SMALL    ttsort_avx2_float64_topk
+#define TOPK_PUB_F_LARGE    ttsort_avx2_float64_topk_largest
 #define TOPK_MASK_ZERO      0ULL
 #define TOPK_MASK_ONES      0xFFFFFFFFFFFFFFFFULL
+#define TOPK_MASK_SIGN      0x8000000000000000ULL
+#define TOPK_MASK_SIGN_INV  0x7FFFFFFFFFFFFFFFULL
 #define TOPK_PREFER_2X_K4
 #include "ttsort_topk_vec.inc"
 

@@ -4,7 +4,8 @@ VERSION := 0.1.0
 CFLAGS  ?= -O3 -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -Iinclude -Isrc
 HDRS    := include/ttsort.h src/ttsort_internal.h src/ttsort_vpm.inc src/ttsort_merge.inc \
            src/ttsort_topk.inc src/ttsort_topk_vec.inc src/ttsort_compact.inc \
-           src/ttsort_select.inc src/ttsort_kv.inc src/ttsort_16.inc src/ttsort_128.inc
+           src/ttsort_select.inc src/ttsort_kv.inc src/ttsort_16.inc src/ttsort_128.inc \
+           src/ttsort_pub_sort.inc src/ttsort_vec128.inc
 UNAME_M := $(shell uname -m)
 IS_CLANG := $(findstring clang,$(shell $(CC) --version 2>&1))
 
@@ -56,7 +57,7 @@ $(foreach m,$(MODS),$(eval $(call GEN_OBJ_RULE,san,$(m),SAN_CFLAGS)))
 $(foreach m,$(MODS),$(eval $(call GEN_OBJ_RULE,noalloc,$(m),NOALLOC_CFLAGS)))
 
 build/libttsort.a: $(OBJS)
-	$(AR) rcs $@ $(OBJS)
+	rm -f $@ && $(AR) rcs $@ $(OBJS)
 
 build/test_ttsort: tests/test_ttsort.c build/libttsort.a
 	$(CC) $(CFLAGS) $(DISP_FLAGS) tests/test_ttsort.c build/libttsort.a -lm -o $@
@@ -90,7 +91,7 @@ test-san: build/test_san
 	./build/test_san
 
 build/libttsort_noalloc.a: $(NOALLOC_OBJS)
-	$(AR) rcs $@ $(NOALLOC_OBJS)
+	rm -f $@ && $(AR) rcs $@ $(NOALLOC_OBJS)
 
 build/test_ttsort_noalloc: tests/test_ttsort.c build/libttsort_noalloc.a
 	$(CC) $(CFLAGS) $(DISP_FLAGS) tests/test_ttsort.c build/libttsort_noalloc.a -lm -o $@
