@@ -42,7 +42,7 @@ if(TTSORT_NO_MALLOC)
     target_compile_definitions(ttsort PRIVATE TTSORT_NO_MALLOC)
 endif()
 
-if(TTSORT_MAX_STACK_BYTES)
+if(NOT "${TTSORT_MAX_STACK_BYTES}" STREQUAL "")
     target_compile_definitions(ttsort PRIVATE "TTSORT_MAX_STACK_BYTES=${TTSORT_MAX_STACK_BYTES}")
 endif()
 

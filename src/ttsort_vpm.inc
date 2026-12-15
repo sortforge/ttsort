@@ -16,24 +16,24 @@
 #endif
 
 #ifndef VPM_REVERSE_ONLY
+#ifndef VPM_VS16_ONLY
 /* Depth-4, 7-register streaming 4-way periodic merge (lags [0,1,0,1,0,1,0,1]). */
 TTSORT_NOINLINE static void VPM_FN(vf4_4_reg)(VPM_TY *x, long long R, long long stride) {
     long long S = stride * VPM_LANES;
     for (long long t = 0; t < S; t += VPM_LANES) {
         VPM_TY *p = x + t;
-        VPM_VEC r0 = VPM_LOAD(p + 0 * S), r1 = VPM_LOAD(p + 1 * S);
+        VPM_VEC r1 = VPM_LOAD(p + 1 * S);
         VPM_VEC r2 = VPM_LOAD(p + 2 * S), r4 = VPM_LOAD(p + 4 * S);
         VPM_VEC r5 = VPM_LOAD(p + 5 * S), r8 = VPM_LOAD(p + 8 * S);
-        /* Prologue (s = 0). */
+        /* Prologue (s = 0): row 0 is untouched. */
         VPM_MM(r2, r8);
         VPM_MM(r1, r4);
         VPM_MM(r2, r4);
         VPM_MM(r1, r2);
-        VPM_STORE(p + 0 * S, r0);
         VPM_STORE(p + 1 * S, r1);
         VPM_STORE(p + 2 * S, r2);
         /* Carry state into s = 1: r0=[4], r4=[8], r1=[5]. */
-        r0 = r4; r4 = r8; r1 = r5;
+        VPM_VEC r0 = r4; r4 = r8; r1 = r5;
         for (long long s = 1; s <= R - 3; s++) {
             VPM_TY *q = p + (4 * s) * S;
             VPM_VEC w8  = VPM_LOAD(q + 8 * S);
@@ -82,15 +82,19 @@ TTSORT_NOINLINE static void VPM_FN(vf4_4_reg)(VPM_TY *x, long long R, long long 
     }
 }
 
-/* L1-tiled (s-outer, t-inner) streaming 4-way merge for large strides. */
+/* L1-tiled (s-outer, t-inner) streaming 4-way merge when stride is large and
+ * working set exceeds L1D (> 32 KiB); uses register-carried vf4_4_reg inside L1. */
 #ifdef VPM_ENABLE_BLOCKED_F4
 #ifndef VPM_BLK_MIN_STRIDE
 #define VPM_BLK_MIN_STRIDE 16
 #endif
 TTSORT_NOINLINE static void VPM_FN(vf4_4_blk)(VPM_TY *x, long long R, long long stride) {
-    if (stride < (VPM_BLK_MIN_STRIDE)) { VPM_FN(vf4_4_reg)(x, R, stride); return; }
     long long W = (long long)(VPM_LANES);
     long long B = stride * W;
+    if (stride < (VPM_BLK_MIN_STRIDE) || R * B <= (long long)(8192 / sizeof(VPM_TY))) {
+        VPM_FN(vf4_4_reg)(x, R, stride);
+        return;
+    }
     long long max_tile = (long long)(2048 / sizeof(VPM_TY));
     long long tile = (B > max_tile) ? max_tile : B;
     for (long long t0 = 0; t0 < B; t0 += tile) {
@@ -214,6 +218,7 @@ TTSORT_NOINLINE static void VPM_FN(vs8)(VPM_TY *x) {
     VPM_STORE(x + 4 * VPM_LANES, v4); VPM_STORE(x + 5 * VPM_LANES, v5);
     VPM_STORE(x + 6 * VPM_LANES, v6); VPM_STORE(x + 7 * VPM_LANES, v7);
 }
+#endif /* !VPM_VS16_ONLY */
 
 #ifndef VPM_CUSTOM_VS16
 #ifdef VPM_REGS_32
@@ -287,6 +292,7 @@ TTSORT_NOINLINE static void VPM_FN(vs16)(VPM_TY *x) {
 #endif
 #endif
 
+#ifndef VPM_VS16_ONLY
 static void VPM_FN(vpm_merge4)(VPM_TY *x, long long m, long long stride) {
     if (m == 2) { VPM_FN(vm4_2)(x, stride); return; }
     if (m == 4) { VPM_FN(vm4_4)(x, stride); return; }
@@ -309,6 +315,7 @@ static void VPM_FN(vpm_vsort)(VPM_TY *x, long long M) {
     VPM_FN(vpm_merge4)(x, m, 1);
 }
 
+#ifndef VPM_NO_VMERGE
 static void VPM_FN(vmerge_8)(VPM_TY *x) {
     VPM_VEC x0 = VPM_LOAD(x + 0 * VPM_LANES), x1 = VPM_LOAD(x + 1 * VPM_LANES);
     VPM_VEC x2 = VPM_LOAD(x + 2 * VPM_LANES), x3 = VPM_LOAD(x + 3 * VPM_LANES);
@@ -464,6 +471,8 @@ static void VPM_FN(vmerge_up)(VPM_TY *x, long long M) {
     }
     for (int i = 0; i < 8; i++) VPM_FN(vmerge_up)(x + p * i, P);
 }
+#endif /* !VPM_NO_VMERGE */
+#endif /* !VPM_VS16_ONLY */
 #endif /* !VPM_REVERSE_ONLY */
 
 #ifndef VPM_NO_REVERSE
@@ -497,5 +506,7 @@ TTSORT_NOINLINE static void VPM_FN(reverse)(VPM_TY *x, long long n) {
 #undef VPM_ENABLE_BLOCKED_F4
 #undef VPM_BLK_MIN_STRIDE
 #undef VPM_REVERSE_ONLY
+#undef VPM_VS16_ONLY
 #undef VPM_NO_REVERSE
+#undef VPM_NO_VMERGE
 #undef VPM_BARRIER

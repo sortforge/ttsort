@@ -99,6 +99,7 @@
 #define VPM_LANES   2
 #define VPM_ENABLE_BLOCKED_F4 1
 #define VPM_BLK_MIN_STRIDE    8
+#define VPM_NO_VMERGE         1
 #ifdef V128_REGS_32
 #define VPM_REGS_32 1
 #endif
@@ -127,7 +128,6 @@
     if (q == 32) { V128_FN32(V_32to64)(x, n); return; }
 #else
 #define LM_MIN_Q         32
-#define LM_EMIT_1STAGE_2 1
 #define LM_SMALL_V_DECLS static void V128_FN32(V_8to16)(int32_t *x, long long n); \
     static void V128_FN32(V_16to32)(int32_t *x, long long n);
 #define LM_SMALL_V_HOOK  if (q == 8)  { V128_FN32(V_8to16)(x, n); return; } \
@@ -155,10 +155,14 @@ V128_AINLINE V128_VEC32 V128_FN32(sort_4_reg)(V128_VEC32 v) {
 }
 
 V128_AINLINE void V128_FN32(r1)(V128_VEC32 *vk, V128_VEC32 *vm) {
+#ifdef V128_R1_32
+    V128_R1_32(vk, vm);
+#else
     V128_VEC32 lo = *vk, hi = V128_SWAP_PAIRS32(*vm);
     V128_MM32(lo, hi);
     *vk = V128_TRN1_32(lo, V128_SWAP_PAIRS32(hi));
     *vm = V128_SWAP_PAIRS32(V128_TRN1_32(hi, V128_SWAP_PAIRS32(lo)));
+#endif
 }
 
 V128_AINLINE void V128_FN32(r2)(V128_VEC32 *vk, V128_VEC32 *vm) {
@@ -201,6 +205,117 @@ TTSORT_NOINLINE static void V128_FN32(sort_8)(int32_t *x, int down) {
     else       { V128_STORE32(x, V128_REV4_32(o1)); V128_STORE32(x + 4, V128_REV4_32(o0)); }
 }
 
+#if defined(V128_SPLIT_EO32) && !defined(V128_REGS_32)
+#define V128_UNMIX32(a, b, o0, o1) do { \
+    V128_VEC32 v128_u0 = V128_ZIP1_32((a), (b)), v128_u1 = V128_ZIP2_32((a), (b)); \
+    (o0) = V128_ZIP1_64_32(v128_u0, v128_u1); \
+    (o1) = V128_ZIP2_64_32(v128_u0, v128_u1); \
+} while (0)
+
+TTSORT_NOINLINE static void V128_FN32(sort_16)(int32_t *x, int down) {
+    V128_VEC32 v0 = V128_LOAD32(x + 0), v1 = V128_LOAD32(x + 4);
+    V128_VEC32 v2 = V128_LOAD32(x + 8), v3 = V128_LOAD32(x + 12);
+    V128_MM32(v0, v1); V128_MM32(v2, v3); V128_MM32(v0, v2); V128_MM32(v1, v3); V128_MM32(v1, v2);
+    v3 = V128_SWAP_PAIRS32(v3); V128_MM32(v0, v3);
+    v1 = V128_SWAP_PAIRS32(v1); V128_MM32(v2, v1);
+    V128_MM32(v0, v2); V128_MM32(v1, v3);
+    V128_SPLIT_EO32(v0, v2); V128_MM32(v0, v2);
+    V128_SPLIT_EO32(v1, v3); V128_MM32(v1, v3);
+    v3 = V128_REV4_32(v3); V128_MM32(v0, v3);
+    v2 = V128_REV4_32(v2); V128_MM32(v1, v2);
+    V128_MM32(v0, v1); V128_MM32(v2, v3);
+    { V128_VEC32 t = V128_ZIP1_64_32(v0, v1); v1 = V128_ZIP2_64_32(v0, v1); v0 = t; V128_MM32(v0, v1); }
+    { V128_VEC32 t = V128_ZIP1_64_32(v2, v3); v3 = V128_ZIP2_64_32(v2, v3); v2 = t; V128_MM32(v2, v3); }
+    V128_SPLIT_EO32(v0, v1); V128_MM32(v0, v1);
+    V128_SPLIT_EO32(v2, v3); V128_MM32(v2, v3);
+    V128_VEC32 o0, o1, o2, o3;
+    V128_UNMIX32(v0, v1, o0, o1);
+    V128_UNMIX32(v2, v3, o2, o3);
+    if (!down) {
+        V128_STORE32(x + 0, o0); V128_STORE32(x + 4, o1);
+        V128_STORE32(x + 8, o2); V128_STORE32(x + 12, o3);
+    } else {
+        V128_STORE32(x + 0, V128_REV4_32(o3)); V128_STORE32(x + 4, V128_REV4_32(o2));
+        V128_STORE32(x + 8, V128_REV4_32(o1)); V128_STORE32(x + 12, V128_REV4_32(o0));
+    }
+}
+
+TTSORT_NOINLINE static void V128_FN32(sort_8to16)(int32_t *x, long long n) {
+    V128_VEC32 v0 = V128_LOAD32(x + 0), v1 = V128_LOAD32(x + 4);
+    V128_VEC32 v2 = V128_LOAD_TAIL32(x, 8, n), v3 = V128_LOAD_TAIL32(x, 12, n);
+    V128_MM32(v0, v1); V128_MM32(v2, v3); V128_MM32(v0, v2); V128_MM32(v1, v3); V128_MM32(v1, v2);
+    v3 = V128_SWAP_PAIRS32(v3); V128_MM32(v0, v3);
+    v1 = V128_SWAP_PAIRS32(v1); V128_MM32(v2, v1);
+    V128_MM32(v0, v2); V128_MM32(v1, v3);
+    V128_SPLIT_EO32(v0, v2); V128_MM32(v0, v2);
+    V128_SPLIT_EO32(v1, v3); V128_MM32(v1, v3);
+    v3 = V128_REV4_32(v3); V128_MM32(v0, v3);
+    v2 = V128_REV4_32(v2); V128_MM32(v1, v2);
+    V128_MM32(v0, v1); V128_MM32(v2, v3);
+    { V128_VEC32 t = V128_ZIP1_64_32(v0, v1); v1 = V128_ZIP2_64_32(v0, v1); v0 = t; V128_MM32(v0, v1); }
+    { V128_VEC32 t = V128_ZIP1_64_32(v2, v3); v3 = V128_ZIP2_64_32(v2, v3); v2 = t; V128_MM32(v2, v3); }
+    V128_SPLIT_EO32(v0, v1); V128_MM32(v0, v1);
+    V128_SPLIT_EO32(v2, v3); V128_MM32(v2, v3);
+    V128_VEC32 o0, o1, o2, o3;
+    V128_UNMIX32(v0, v1, o0, o1);
+    V128_UNMIX32(v2, v3, o2, o3);
+    V128_STORE_TAIL32(x, 12, n, o3); V128_STORE_TAIL32(x, 8, n, o2);
+    V128_STORE32(x + 4, o1); V128_STORE32(x + 0, o0);
+}
+
+TTSORT_NOINLINE static void V128_FN32(sort_32)(int32_t *x, int down) {
+    V128_VEC32 v0 = V128_LOAD32(x + 0),  v1 = V128_LOAD32(x + 4);
+    V128_VEC32 v2 = V128_LOAD32(x + 8),  v3 = V128_LOAD32(x + 12);
+    V128_VEC32 v4 = V128_LOAD32(x + 16), v5 = V128_LOAD32(x + 20);
+    V128_VEC32 v6 = V128_LOAD32(x + 24), v7 = V128_LOAD32(x + 28);
+    V128_MM32(v0, v2); V128_MM32(v1, v3); V128_MM32(v4, v6); V128_MM32(v5, v7);
+    V128_MM32(v0, v4); V128_MM32(v1, v5); V128_MM32(v2, v6); V128_MM32(v3, v7);
+    V128_MM32(v0, v1); V128_MM32(v2, v3); V128_MM32(v4, v5); V128_MM32(v6, v7);
+    V128_MM32(v2, v4); V128_MM32(v3, v5); V128_MM32(v1, v4); V128_MM32(v3, v6);
+    V128_MM32(v1, v2); V128_MM32(v3, v4); V128_MM32(v5, v6);
+    v7 = V128_SWAP_PAIRS32(v7); V128_MM32(v0, v7);
+    v1 = V128_SWAP_PAIRS32(v1); V128_MM32(v6, v1);
+    v5 = V128_SWAP_PAIRS32(v5); V128_MM32(v2, v5);
+    v3 = V128_SWAP_PAIRS32(v3); V128_MM32(v4, v3);
+    V128_MM32(v0, v4); V128_MM32(v1, v5); V128_MM32(v2, v6); V128_MM32(v3, v7);
+    V128_MM32(v0, v2); V128_MM32(v1, v3); V128_MM32(v4, v6); V128_MM32(v5, v7);
+    V128_SPLIT_EO32(v0, v2); V128_MM32(v0, v2);
+    V128_SPLIT_EO32(v4, v6); V128_MM32(v4, v6);
+    V128_SPLIT_EO32(v1, v3); V128_MM32(v1, v3);
+    V128_SPLIT_EO32(v5, v7); V128_MM32(v5, v7);
+    v7 = V128_REV4_32(v7); V128_MM32(v0, v7);
+    v6 = V128_REV4_32(v6); V128_MM32(v1, v6);
+    v2 = V128_REV4_32(v2); V128_MM32(v5, v2);
+    v3 = V128_REV4_32(v3); V128_MM32(v4, v3);
+    V128_MM32(v0, v1); V128_MM32(v2, v3); V128_MM32(v4, v5); V128_MM32(v6, v7);
+    V128_MM32(v0, v4); V128_MM32(v1, v5); V128_MM32(v2, v6); V128_MM32(v3, v7);
+    { V128_VEC32 t = V128_ZIP1_64_32(v0, v4); v4 = V128_ZIP2_64_32(v0, v4); v0 = t; V128_MM32(v0, v4); }
+    { V128_VEC32 t = V128_ZIP1_64_32(v1, v5); v5 = V128_ZIP2_64_32(v1, v5); v1 = t; V128_MM32(v1, v5); }
+    { V128_VEC32 t = V128_ZIP1_64_32(v2, v6); v6 = V128_ZIP2_64_32(v2, v6); v2 = t; V128_MM32(v2, v6); }
+    { V128_VEC32 t = V128_ZIP1_64_32(v3, v7); v7 = V128_ZIP2_64_32(v3, v7); v3 = t; V128_MM32(v3, v7); }
+    V128_SPLIT_EO32(v0, v4); V128_MM32(v0, v4);
+    V128_SPLIT_EO32(v1, v5); V128_MM32(v1, v5);
+    V128_SPLIT_EO32(v2, v6); V128_MM32(v2, v6);
+    V128_SPLIT_EO32(v3, v7); V128_MM32(v3, v7);
+    V128_VEC32 o0, o1, o2, o3, o4, o5, o6, o7;
+    V128_UNMIX32(v0, v4, o0, o1);
+    V128_UNMIX32(v1, v5, o2, o3);
+    V128_UNMIX32(v2, v6, o4, o5);
+    V128_UNMIX32(v3, v7, o6, o7);
+    if (!down) {
+        V128_STORE32(x + 0,  o0); V128_STORE32(x + 4,  o1);
+        V128_STORE32(x + 8,  o2); V128_STORE32(x + 12, o3);
+        V128_STORE32(x + 16, o4); V128_STORE32(x + 20, o5);
+        V128_STORE32(x + 24, o6); V128_STORE32(x + 28, o7);
+    } else {
+        V128_STORE32(x + 0,  V128_REV4_32(o7)); V128_STORE32(x + 4,  V128_REV4_32(o6));
+        V128_STORE32(x + 8,  V128_REV4_32(o5)); V128_STORE32(x + 12, V128_REV4_32(o4));
+        V128_STORE32(x + 16, V128_REV4_32(o3)); V128_STORE32(x + 20, V128_REV4_32(o2));
+        V128_STORE32(x + 24, V128_REV4_32(o1)); V128_STORE32(x + 28, V128_REV4_32(o0));
+    }
+}
+#undef V128_UNMIX32
+#else
 TTSORT_NOINLINE static void V128_FN32(sort_16)(int32_t *x, int down) {
     V128_VEC32 v0 = V128_LOAD32(x + 0), v1 = V128_LOAD32(x + 4);
     V128_VEC32 v2 = V128_LOAD32(x + 8), v3 = V128_LOAD32(x + 12);
@@ -260,6 +375,7 @@ TTSORT_NOINLINE static void V128_FN32(sort_8to16)(int32_t *x, long long n) {
     V128_STORE_TAIL32(x, 12, n, v3); V128_STORE_TAIL32(x, 8, n, v2);
     V128_STORE32(x + 4, v1); V128_STORE32(x + 0, v0);
 }
+#endif
 
 #ifdef V128_REGS_32
 TTSORT_NOINLINE static void V128_FN32(sort_32)(int32_t *x, int down) {
@@ -883,8 +999,39 @@ static void V128_FN32(V_pow2)(int32_t *x, long long n, int down) {
     }
 #else
     if (n == 64) {
-        V128_FN32(1stage_2)(x, 32, down);
-        V128_FN32(V_32)(x, down);
+        V128_VEC32 v0 = V128_LOAD32(x + 0),  t = V128_LOAD32(x + 32);
+        if (!down) { V128_MM32(v0, t); } else { V128_MM32(t, v0); } V128_STORE32(x + 32, t);
+        V128_VEC32 v1 = V128_LOAD32(x + 4);  t = V128_LOAD32(x + 36);
+        if (!down) { V128_MM32(v1, t); } else { V128_MM32(t, v1); } V128_STORE32(x + 36, t);
+        V128_VEC32 v2 = V128_LOAD32(x + 8);  t = V128_LOAD32(x + 40);
+        if (!down) { V128_MM32(v2, t); } else { V128_MM32(t, v2); } V128_STORE32(x + 40, t);
+        V128_VEC32 v3 = V128_LOAD32(x + 12); t = V128_LOAD32(x + 44);
+        if (!down) { V128_MM32(v3, t); } else { V128_MM32(t, v3); } V128_STORE32(x + 44, t);
+        V128_VEC32 v4 = V128_LOAD32(x + 16); t = V128_LOAD32(x + 48);
+        if (!down) { V128_MM32(v4, t); } else { V128_MM32(t, v4); } V128_STORE32(x + 48, t);
+        V128_VEC32 v5 = V128_LOAD32(x + 20); t = V128_LOAD32(x + 52);
+        if (!down) { V128_MM32(v5, t); } else { V128_MM32(t, v5); } V128_STORE32(x + 52, t);
+        V128_VEC32 v6 = V128_LOAD32(x + 24); t = V128_LOAD32(x + 56);
+        if (!down) { V128_MM32(v6, t); } else { V128_MM32(t, v6); } V128_STORE32(x + 56, t);
+        V128_VEC32 v7 = V128_LOAD32(x + 28); t = V128_LOAD32(x + 60);
+        if (!down) { V128_MM32(v7, t); } else { V128_MM32(t, v7); } V128_STORE32(x + 60, t);
+        if (!down) {
+            V128_MM32(v0, v4); V128_MM32(v1, v5); V128_MM32(v2, v6); V128_MM32(v3, v7);
+            V128_MM32(v0, v2); V128_MM32(v1, v3); V128_MM32(v4, v6); V128_MM32(v5, v7);
+            V128_MM32(v0, v1); V128_MM32(v2, v3); V128_MM32(v4, v5); V128_MM32(v6, v7);
+            V128_V_FINISH_PAIR(v0, v1, 0); V128_V_FINISH_PAIR(v2, v3, 0);
+            V128_V_FINISH_PAIR(v4, v5, 0); V128_V_FINISH_PAIR(v6, v7, 0);
+        } else {
+            V128_MM32(v4, v0); V128_MM32(v5, v1); V128_MM32(v6, v2); V128_MM32(v7, v3);
+            V128_MM32(v2, v0); V128_MM32(v3, v1); V128_MM32(v6, v4); V128_MM32(v7, v5);
+            V128_MM32(v1, v0); V128_MM32(v3, v2); V128_MM32(v5, v4); V128_MM32(v7, v6);
+            V128_V_FINISH_PAIR(v0, v1, 1); V128_V_FINISH_PAIR(v2, v3, 1);
+            V128_V_FINISH_PAIR(v4, v5, 1); V128_V_FINISH_PAIR(v6, v7, 1);
+        }
+        V128_STORE32(x + 0,  v0); V128_STORE32(x + 4,  v1);
+        V128_STORE32(x + 8,  v2); V128_STORE32(x + 12, v3);
+        V128_STORE32(x + 16, v4); V128_STORE32(x + 20, v5);
+        V128_STORE32(x + 24, v6); V128_STORE32(x + 28, v7);
         V128_FN32(V_32)(x + 32, down);
         return;
     }
@@ -918,6 +1065,14 @@ static void V128_FN32(sort_pow2)(int32_t *x, long long n, int down) {
         V128_FN32(sort_64)(x, !down);
         V128_FN32(sort_64)(x + 64, down);
         V128_FN32(V_pow2)(x, 128, down);
+        return;
+    }
+#elif defined(V128_SPLIT_EO32)
+    if (n == 32) { V128_FN32(sort_32)(x, down); return; }
+    if (n == 64) {
+        V128_FN32(sort_32)(x, !down);
+        V128_FN32(sort_32)(x + 32, down);
+        V128_FN32(V_pow2)(x, 64, down);
         return;
     }
 #else
@@ -999,6 +1154,8 @@ void V128_PUB(int32)(int32_t *x, long long n) {
 #ifdef V128_REGS_32
             case 32: V128_FN32(sort_32)(x, 0); return;
             case 64: V128_FN32(sort_64)(x, 0); return;
+#elif defined(V128_SPLIT_EO32)
+            case 32: V128_FN32(sort_32)(x, 0); return;
 #endif
             default: V128_FN32(sort_pow2)(x, n, 0); return;
         }
@@ -1053,10 +1210,14 @@ V128_AINLINE V128_VEC64 V128_FN64(V_2_reg)(V128_VEC64 v) {
 }
 
 V128_AINLINE void V128_FN64(r1)(V128_VEC64 *vk, V128_VEC64 *vm) {
+#ifdef V128_R1_64
+    V128_R1_64(vk, vm);
+#else
     V128_VEC64 lo = *vk, hi = V128_REV2_64(*vm);
     V128_MM64(lo, hi);
     *vk = V128_ZIP1_64(lo, V128_REV2_64(hi));
     *vm = V128_REV2_64(V128_ZIP1_64(hi, V128_REV2_64(lo)));
+#endif
 }
 
 TTSORT_NOINLINE static void V128_FN64(sort_4)(int64_t *x, int down) {
@@ -1176,26 +1337,235 @@ TTSORT_NOINLINE static void V128_FN64(sort_32)(int64_t *x, int down) {
 }
 #endif /* V128_REGS_32 */
 
+#if !defined(V128_REGS_32) && TTSORT_MAX_STACK_BYTES >= 2048
+/* Zero-stack, <=12-register 32-element int64 sort (100 MM64s, no spills on 16-reg x86-64). */
+TTSORT_NOINLINE static void V128_FN64(sort_32)(int64_t *x, int down) {
+    V128_FN64(vs16)(x);
+    /* In-place fused r1 + 1stage_2 across 16 vectors (unrolled, 0 loop branches). */
+#define V128_S32_STEP(o1, o2) do { \
+        V128_VEC64 a0 = V128_LOAD64(x + (o1)), b1 = V128_LOAD64(x + 16 + (o2)); \
+        V128_FN64(r1)(&a0, &b1); \
+        V128_VEC64 b0 = V128_LOAD64(x + (o2)), a1 = V128_LOAD64(x + 16 + (o1)); \
+        V128_FN64(r1)(&b0, &a1); \
+        V128_MM64(a0, a1); V128_MM64(b0, b1); \
+        V128_STORE64(x + (o1), a0); V128_STORE64(x + 16 + (o1), a1); \
+        V128_STORE64(x + (o2), b0); V128_STORE64(x + 16 + (o2), b1); \
+    } while (0)
+    V128_S32_STEP(0, 14);
+    V128_S32_STEP(2, 12);
+    V128_S32_STEP(4, 10);
+    V128_S32_STEP(6, 8);
+#undef V128_S32_STEP
+    /* First half vmerge_8 + 2-row transpose; park high half in x[8..15]. */
+    {
+        V128_VEC64 v0 = V128_LOAD64(x + 0),  v1 = V128_LOAD64(x + 2);
+        V128_VEC64 v2 = V128_LOAD64(x + 4),  v3 = V128_LOAD64(x + 6);
+        V128_VEC64 v4 = V128_LOAD64(x + 8),  v5 = V128_LOAD64(x + 10);
+        V128_VEC64 v6 = V128_LOAD64(x + 12), v7 = V128_LOAD64(x + 14);
+        V128_MM64(v0, v4); V128_MM64(v1, v5); V128_MM64(v2, v6); V128_MM64(v3, v7);
+        V128_MM64(v0, v2); V128_MM64(v1, v3); V128_MM64(v4, v6); V128_MM64(v5, v7);
+        V128_MM64(v0, v1); V128_MM64(v2, v3); V128_MM64(v4, v5); V128_MM64(v6, v7);
+        V128_STORE64(x + 0,  V128_ZIP1_64(v0, v1)); V128_STORE64(x + 8,  V128_ZIP2_64(v0, v1));
+        V128_STORE64(x + 2,  V128_ZIP1_64(v2, v3)); V128_STORE64(x + 10, V128_ZIP2_64(v2, v3));
+        V128_STORE64(x + 4,  V128_ZIP1_64(v4, v5)); V128_STORE64(x + 12, V128_ZIP2_64(v4, v5));
+        V128_STORE64(x + 6,  V128_ZIP1_64(v6, v7)); V128_STORE64(x + 14, V128_ZIP2_64(v6, v7));
+    }
+    /* Second half vmerge_8 + 2-row transpose + swap parked x[8..15] into x[16..23]. */
+    {
+        V128_VEC64 v0 = V128_LOAD64(x + 16), v1 = V128_LOAD64(x + 18);
+        V128_VEC64 v2 = V128_LOAD64(x + 20), v3 = V128_LOAD64(x + 22);
+        V128_VEC64 v4 = V128_LOAD64(x + 24), v5 = V128_LOAD64(x + 26);
+        V128_VEC64 v6 = V128_LOAD64(x + 28), v7 = V128_LOAD64(x + 30);
+        V128_MM64(v0, v4); V128_MM64(v1, v5); V128_MM64(v2, v6); V128_MM64(v3, v7);
+        V128_MM64(v0, v2); V128_MM64(v1, v3); V128_MM64(v4, v6); V128_MM64(v5, v7);
+        V128_MM64(v0, v1); V128_MM64(v2, v3); V128_MM64(v4, v5); V128_MM64(v6, v7);
+        V128_VEC64 b0 = V128_ZIP1_64(v0, v1), h0 = V128_ZIP2_64(v0, v1);
+        V128_VEC64 b1 = V128_ZIP1_64(v2, v3), h1 = V128_ZIP2_64(v2, v3);
+        V128_VEC64 b2 = V128_ZIP1_64(v4, v5), h2 = V128_ZIP2_64(v4, v5);
+        V128_VEC64 b3 = V128_ZIP1_64(v6, v7), h3 = V128_ZIP2_64(v6, v7);
+        if (!down) {
+            V128_STORE64(x + 24, h0); V128_STORE64(x + 26, h1);
+            V128_STORE64(x + 28, h2); V128_STORE64(x + 30, h3);
+            V128_VEC64 p;
+            p = V128_LOAD64(x + 8);  V128_STORE64(x + 8,  b0); V128_STORE64(x + 16, p);
+            p = V128_LOAD64(x + 10); V128_STORE64(x + 10, b1); V128_STORE64(x + 18, p);
+            p = V128_LOAD64(x + 12); V128_STORE64(x + 12, b2); V128_STORE64(x + 20, p);
+            p = V128_LOAD64(x + 14); V128_STORE64(x + 14, b3); V128_STORE64(x + 22, p);
+        } else {
+            V128_STORE64(x + 16, V128_REV2_64(b3)); V128_STORE64(x + 18, V128_REV2_64(b2));
+            V128_STORE64(x + 20, V128_REV2_64(b1)); V128_STORE64(x + 22, V128_REV2_64(b0));
+            V128_VEC64 t;
+            t = V128_LOAD64(x + 0); V128_STORE64(x + 0, V128_REV2_64(h3)); V128_STORE64(x + 30, V128_REV2_64(t));
+            t = V128_LOAD64(x + 2); V128_STORE64(x + 2, V128_REV2_64(h2)); V128_STORE64(x + 28, V128_REV2_64(t));
+            t = V128_LOAD64(x + 4); V128_STORE64(x + 4, V128_REV2_64(h1)); V128_STORE64(x + 26, V128_REV2_64(t));
+            t = V128_LOAD64(x + 6); V128_STORE64(x + 6, V128_REV2_64(h0)); V128_STORE64(x + 24, V128_REV2_64(t));
+            V128_VEC64 p0 = V128_LOAD64(x + 8),  p1 = V128_LOAD64(x + 10);
+            V128_VEC64 p2 = V128_LOAD64(x + 12), p3 = V128_LOAD64(x + 14);
+            V128_STORE64(x + 8,  V128_REV2_64(p3)); V128_STORE64(x + 10, V128_REV2_64(p2));
+            V128_STORE64(x + 12, V128_REV2_64(p1)); V128_STORE64(x + 14, V128_REV2_64(p0));
+        }
+    }
+}
+#endif
+
 #if TTSORT_MAX_STACK_BYTES >= 2048
+static void V128_FN64(vmerge_transpose)(int64_t *tmp, int64_t *out, long long M, long long M_tot,
+                                        long long rb, int down) {
+    if (M == 8) {
+        V128_VEC64 x0 = V128_LOAD64(tmp + 0),  x1 = V128_LOAD64(tmp + 2);
+        V128_VEC64 x2 = V128_LOAD64(tmp + 4),  x3 = V128_LOAD64(tmp + 6);
+        V128_VEC64 x4 = V128_LOAD64(tmp + 8),  x5 = V128_LOAD64(tmp + 10);
+        V128_VEC64 x6 = V128_LOAD64(tmp + 12), x7 = V128_LOAD64(tmp + 14);
+        V128_MM64(x0, x4); V128_MM64(x1, x5); V128_MM64(x2, x6); V128_MM64(x3, x7);
+        V128_MM64(x0, x2); V128_MM64(x1, x3); V128_MM64(x4, x6); V128_MM64(x5, x7);
+        V128_MM64(x0, x1); V128_MM64(x2, x3); V128_MM64(x4, x5); V128_MM64(x6, x7);
+        if (!down) {
+            V128_STORE64(out + 0 * M_tot + rb + 0, V128_ZIP1_64(x0, x1));
+            V128_STORE64(out + 1 * M_tot + rb + 0, V128_ZIP2_64(x0, x1));
+            V128_STORE64(out + 0 * M_tot + rb + 2, V128_ZIP1_64(x2, x3));
+            V128_STORE64(out + 1 * M_tot + rb + 2, V128_ZIP2_64(x2, x3));
+            V128_STORE64(out + 0 * M_tot + rb + 4, V128_ZIP1_64(x4, x5));
+            V128_STORE64(out + 1 * M_tot + rb + 4, V128_ZIP2_64(x4, x5));
+            V128_STORE64(out + 0 * M_tot + rb + 6, V128_ZIP1_64(x6, x7));
+            V128_STORE64(out + 1 * M_tot + rb + 6, V128_ZIP2_64(x6, x7));
+        } else {
+            long long dr = M_tot - 2 - rb;
+            V128_STORE64(out + 1 * M_tot + dr - 0, V128_REV2_64(V128_ZIP1_64(x0, x1)));
+            V128_STORE64(out + 0 * M_tot + dr - 0, V128_REV2_64(V128_ZIP2_64(x0, x1)));
+            V128_STORE64(out + 1 * M_tot + dr - 2, V128_REV2_64(V128_ZIP1_64(x2, x3)));
+            V128_STORE64(out + 0 * M_tot + dr - 2, V128_REV2_64(V128_ZIP2_64(x2, x3)));
+            V128_STORE64(out + 1 * M_tot + dr - 4, V128_REV2_64(V128_ZIP1_64(x4, x5)));
+            V128_STORE64(out + 0 * M_tot + dr - 4, V128_REV2_64(V128_ZIP2_64(x4, x5)));
+            V128_STORE64(out + 1 * M_tot + dr - 6, V128_REV2_64(V128_ZIP1_64(x6, x7)));
+            V128_STORE64(out + 0 * M_tot + dr - 6, V128_REV2_64(V128_ZIP2_64(x6, x7)));
+        }
+        return;
+    }
+    if (M == 16) {
+        V128_FN64(1stage_2)(tmp, 16, 0);
+        V128_FN64(vmerge_transpose)(tmp, out, 8, M_tot, rb, down);
+        V128_FN64(vmerge_transpose)(tmp + 16, out, 8, M_tot, rb + 8, down);
+        return;
+    }
+    if (M == 32) {
+        V128_FN64(2stage_4)(tmp, 16, 0);
+        for (int i = 0; i < 4; i++)
+            V128_FN64(vmerge_transpose)(tmp + 16 * i, out, 8, M_tot, rb + 8 * i, down);
+        return;
+    }
+    long long P = M >> 3, p = P * 2;
+    V128_FN64(3stage_8_up)(tmp, p, p);
+    for (int i = 0; i < 8; i++)
+        V128_FN64(vmerge_transpose)(tmp + p * i, out, P, M_tot, rb + P * i, down);
+}
+
+TTSORT_NOINLINE static void V128_FN64(r1_1st2)(const int64_t *src, int64_t *dst, long long M) {
+    long long H = M >> 1, h = H * 2;
+    for (long long i = 0; i < (H >> 1); i++) {
+        long long o1 = i * 2, o2 = (H - 1 - i) * 2;
+        V128_VEC64 a0 = V128_LOAD64(src + o1), b1 = V128_LOAD64(src + h + o2);
+        V128_FN64(r1)(&a0, &b1);
+        V128_VEC64 b0 = V128_LOAD64(src + o2), a1 = V128_LOAD64(src + h + o1);
+        V128_FN64(r1)(&b0, &a1);
+        V128_MM64(a0, a1); V128_MM64(b0, b1);
+        V128_STORE64(dst + o1, a0); V128_STORE64(dst + h + o1, a1);
+        V128_STORE64(dst + o2, b0); V128_STORE64(dst + h + o2, b1);
+    }
+}
+
+TTSORT_NOINLINE static void V128_FN64(r1_2st4)(const int64_t *src, int64_t *dst, long long M) {
+    long long Q = M >> 2, q = Q * 2;
+    for (long long i = 0; i < (Q >> 1); i++) {
+        long long o1 = i * 2, o2 = (Q - 1 - i) * 2;
+        V128_VEC64 a0 = V128_LOAD64(src + 0 * q + o1), b3 = V128_LOAD64(src + 3 * q + o2);
+        V128_FN64(r1)(&a0, &b3);
+        V128_VEC64 a1 = V128_LOAD64(src + 1 * q + o1), b2 = V128_LOAD64(src + 2 * q + o2);
+        V128_FN64(r1)(&a1, &b2);
+        V128_VEC64 b0 = V128_LOAD64(src + 0 * q + o2), a3 = V128_LOAD64(src + 3 * q + o1);
+        V128_FN64(r1)(&b0, &a3);
+        V128_VEC64 b1 = V128_LOAD64(src + 1 * q + o2), a2 = V128_LOAD64(src + 2 * q + o1);
+        V128_FN64(r1)(&b1, &a2);
+        V128_MM64(a0, a2); V128_MM64(a1, a3); V128_MM64(a0, a1); V128_MM64(a2, a3);
+        V128_STORE64(dst + 0 * q + o1, a0); V128_STORE64(dst + 1 * q + o1, a1);
+        V128_STORE64(dst + 2 * q + o1, a2); V128_STORE64(dst + 3 * q + o1, a3);
+        V128_MM64(b0, b2); V128_MM64(b1, b3); V128_MM64(b0, b1); V128_MM64(b2, b3);
+        V128_STORE64(dst + 0 * q + o2, b0); V128_STORE64(dst + 1 * q + o2, b1);
+        V128_STORE64(dst + 2 * q + o2, b2); V128_STORE64(dst + 3 * q + o2, b3);
+    }
+}
+
+TTSORT_NOINLINE static void V128_FN64(r1_3st8)(const int64_t *src, int64_t *dst, long long M) {
+    long long P = M >> 3, p = P * 2;
+    for (long long i = 0; i < (P >> 1); i++) {
+        long long o1 = i * 2, o2 = (P - 1 - i) * 2;
+        V128_VEC64 a0 = V128_LOAD64(src + 0 * p + o1), b7 = V128_LOAD64(src + 7 * p + o2);
+        V128_FN64(r1)(&a0, &b7); V128_STORE64(dst + 7 * p + o2, b7);
+        V128_VEC64 a1 = V128_LOAD64(src + 1 * p + o1), b6 = V128_LOAD64(src + 6 * p + o2);
+        V128_FN64(r1)(&a1, &b6); V128_STORE64(dst + 6 * p + o2, b6);
+        V128_VEC64 a2 = V128_LOAD64(src + 2 * p + o1), b5 = V128_LOAD64(src + 5 * p + o2);
+        V128_FN64(r1)(&a2, &b5); V128_STORE64(dst + 5 * p + o2, b5);
+        V128_VEC64 a3 = V128_LOAD64(src + 3 * p + o1), b4 = V128_LOAD64(src + 4 * p + o2);
+        V128_FN64(r1)(&a3, &b4); V128_STORE64(dst + 4 * p + o2, b4);
+        V128_VEC64 b0 = V128_LOAD64(src + 0 * p + o2), a7 = V128_LOAD64(src + 7 * p + o1);
+        V128_FN64(r1)(&b0, &a7); V128_STORE64(dst + 0 * p + o2, b0);
+        V128_VEC64 b1 = V128_LOAD64(src + 1 * p + o2), a6 = V128_LOAD64(src + 6 * p + o1);
+        V128_FN64(r1)(&b1, &a6); V128_STORE64(dst + 1 * p + o2, b1);
+        V128_VEC64 b2 = V128_LOAD64(src + 2 * p + o2), a5 = V128_LOAD64(src + 5 * p + o1);
+        V128_FN64(r1)(&b2, &a5); V128_STORE64(dst + 2 * p + o2, b2);
+        V128_VEC64 b3 = V128_LOAD64(src + 3 * p + o2), a4 = V128_LOAD64(src + 4 * p + o1);
+        V128_FN64(r1)(&b3, &a4); V128_STORE64(dst + 3 * p + o2, b3);
+        V128_MM64(a0, a4); V128_MM64(a1, a5); V128_MM64(a2, a6); V128_MM64(a3, a7);
+        V128_MM64(a0, a2); V128_MM64(a1, a3); V128_MM64(a4, a6); V128_MM64(a5, a7);
+        V128_MM64(a0, a1); V128_MM64(a2, a3); V128_MM64(a4, a5); V128_MM64(a6, a7);
+        V128_STORE64(dst + 0 * p + o1, a0); V128_STORE64(dst + 1 * p + o1, a1);
+        V128_STORE64(dst + 2 * p + o1, a2); V128_STORE64(dst + 3 * p + o1, a3);
+        V128_STORE64(dst + 4 * p + o1, a4); V128_STORE64(dst + 5 * p + o1, a5);
+        V128_STORE64(dst + 6 * p + o1, a6); V128_STORE64(dst + 7 * p + o1, a7);
+        b0 = V128_LOAD64(dst + 0 * p + o2); b1 = V128_LOAD64(dst + 1 * p + o2);
+        b2 = V128_LOAD64(dst + 2 * p + o2); b3 = V128_LOAD64(dst + 3 * p + o2);
+        b4 = V128_LOAD64(dst + 4 * p + o2); b5 = V128_LOAD64(dst + 5 * p + o2);
+        b6 = V128_LOAD64(dst + 6 * p + o2); b7 = V128_LOAD64(dst + 7 * p + o2);
+        V128_MM64(b0, b4); V128_MM64(b1, b5); V128_MM64(b2, b6); V128_MM64(b3, b7);
+        V128_MM64(b0, b2); V128_MM64(b1, b3); V128_MM64(b4, b6); V128_MM64(b5, b7);
+        V128_MM64(b0, b1); V128_MM64(b2, b3); V128_MM64(b4, b5); V128_MM64(b6, b7);
+        V128_STORE64(dst + 0 * p + o2, b0); V128_STORE64(dst + 1 * p + o2, b1);
+        V128_STORE64(dst + 2 * p + o2, b2); V128_STORE64(dst + 3 * p + o2, b3);
+        V128_STORE64(dst + 4 * p + o2, b4); V128_STORE64(dst + 5 * p + o2, b5);
+        V128_STORE64(dst + 6 * p + o2, b6); V128_STORE64(dst + 7 * p + o2, b7);
+    }
+}
+
 static void V128_FN64(vpm_finish_buf)(int64_t *x, int64_t *tmp, long long M, int down) {
     V128_FN64(vpm_vsort)(x, M);
+    int ctz = ttsort_ctz64((uint64_t)M);
+    int mod3 = ctz - 3 * ((ctz * 43) >> 7);
+    if (M >= 16 && mod3 == 1) {
+        long long H = M >> 1, h = H * 2;
+        V128_FN64(r1_1st2)(x, tmp, M);
+        V128_FN64(vmerge_transpose)(tmp, x, H, M, 0, down);
+        V128_FN64(vmerge_transpose)(tmp + h, x, H, M, H, down);
+        return;
+    }
+    if (M >= 32 && mod3 == 2) {
+        long long Q = M >> 2, q = Q * 2;
+        V128_FN64(r1_2st4)(x, tmp, M);
+        for (int i = 0; i < 4; i++)
+            V128_FN64(vmerge_transpose)(tmp + q * i, x, Q, M, Q * i, down);
+        return;
+    }
+    if (M >= 64) {
+        long long P = M >> 3, p = P * 2;
+        V128_FN64(r1_3st8)(x, tmp, M);
+        for (int i = 0; i < 8; i++)
+            V128_FN64(vmerge_transpose)(tmp + p * i, x, P, M, P * i, down);
+        return;
+    }
     for (long long k = 0; k < (M >> 1); k++) {
         V128_VEC64 vk = V128_LOAD64(x + 2 * k), vm = V128_LOAD64(x + 2 * (M - 1 - k));
         V128_FN64(r1)(&vk, &vm);
         V128_STORE64(tmp + 2 * k, vk); V128_STORE64(tmp + 2 * (M - 1 - k), vm);
     }
-    V128_FN64(vmerge_up)(tmp, M);
-    for (long long r = 0; r < M; r += 2) {
-        V128_VEC64 r0 = V128_LOAD64(tmp + 2 * r), r1 = V128_LOAD64(tmp + 2 * (r + 1));
-        V128_VEC64 o0 = V128_ZIP1_64(r0, r1), o1 = V128_ZIP2_64(r0, r1);
-        if (!down) {
-            V128_STORE64(x + 0 * M + r, o0); V128_STORE64(x + 1 * M + r, o1);
-        } else {
-            long long dr = M - 2 - r;
-            V128_STORE64(x + 1 * M + dr, V128_REV2_64(o0));
-            V128_STORE64(x + 0 * M + dr, V128_REV2_64(o1));
-        }
-    }
+    V128_FN64(vmerge_transpose)(tmp, x, M, M, 0, down);
 }
 
 TTSORT_NOINLINE static void V128_FN64(vpm_leaf_small)(int64_t *x, long long n, int down) {
@@ -1211,18 +1581,28 @@ TTSORT_NOINLINE static void V128_FN64(vpm_leaf_l1)(int64_t *x, long long n, int 
     ttsort_secure_zero(tmp, (size_t)n * sizeof *tmp);
 }
 #endif
+#if !defined(TTSORT_NO_MALLOC) && TTSORT_MAX_STACK_BYTES >= 2048
+TTSORT_NOINLINE static int V128_FN64(vpm_leaf_l2)(int64_t *x, long long n, int down) {
+    int64_t *tmp = (int64_t *)ttsort_alloc(n, sizeof(int64_t));
+    if (!tmp) return 0;
+    V128_FN64(vpm_finish_buf)(x, tmp, n >> 1, down);
+    ttsort_free_zero(tmp, (size_t)n * sizeof(int64_t));
+    return 1;
+}
+#endif
+
+#define V128_V_FINISH_PAIR64(a, b, down) do { \
+    V128_VEC64 v128_u0 = V128_ZIP1_64((a), (b)), v128_u1 = V128_ZIP2_64((a), (b)); \
+    if (!(down)) { V128_MM64(v128_u0, v128_u1); } else { V128_MM64(v128_u1, v128_u0); } \
+    (a) = V128_ZIP1_64(v128_u0, v128_u1); \
+    (b) = V128_ZIP2_64(v128_u0, v128_u1); \
+} while (0)
 
 TTSORT_NOINLINE static void V128_FN64(V_4)(int64_t *x, int down) {
     V128_VEC64 v0 = V128_LOAD64(x), v1 = V128_LOAD64(x + 2);
-    if (!down) {
-        V128_MM64(v0, v1);
-        V128_STORE64(x, V128_FN64(V_2_reg)(v0));
-        V128_STORE64(x + 2, V128_FN64(V_2_reg)(v1));
-    } else {
-        V128_MM64(v1, v0);
-        V128_STORE64(x, V128_REV2_64(V128_FN64(V_2_reg)(v0)));
-        V128_STORE64(x + 2, V128_REV2_64(V128_FN64(V_2_reg)(v1)));
-    }
+    if (!down) { V128_MM64(v0, v1); V128_V_FINISH_PAIR64(v0, v1, 0); }
+    else       { V128_MM64(v1, v0); V128_V_FINISH_PAIR64(v0, v1, 1); }
+    V128_STORE64(x, v0); V128_STORE64(x + 2, v1);
 }
 
 TTSORT_NOINLINE static void V128_FN64(V_8)(int64_t *x, int down) {
@@ -1230,15 +1610,13 @@ TTSORT_NOINLINE static void V128_FN64(V_8)(int64_t *x, int down) {
     V128_VEC64 v2 = V128_LOAD64(x + 4), v3 = V128_LOAD64(x + 6);
     if (!down) {
         V128_MM64(v0, v2); V128_MM64(v1, v3); V128_MM64(v0, v1); V128_MM64(v2, v3);
-        V128_STORE64(x + 0, V128_FN64(V_2_reg)(v0)); V128_STORE64(x + 2, V128_FN64(V_2_reg)(v1));
-        V128_STORE64(x + 4, V128_FN64(V_2_reg)(v2)); V128_STORE64(x + 6, V128_FN64(V_2_reg)(v3));
+        V128_V_FINISH_PAIR64(v0, v1, 0); V128_V_FINISH_PAIR64(v2, v3, 0);
     } else {
         V128_MM64(v2, v0); V128_MM64(v3, v1); V128_MM64(v1, v0); V128_MM64(v3, v2);
-        V128_STORE64(x + 0, V128_REV2_64(V128_FN64(V_2_reg)(v0)));
-        V128_STORE64(x + 2, V128_REV2_64(V128_FN64(V_2_reg)(v1)));
-        V128_STORE64(x + 4, V128_REV2_64(V128_FN64(V_2_reg)(v2)));
-        V128_STORE64(x + 6, V128_REV2_64(V128_FN64(V_2_reg)(v3)));
+        V128_V_FINISH_PAIR64(v0, v1, 1); V128_V_FINISH_PAIR64(v2, v3, 1);
     }
+    V128_STORE64(x + 0, v0); V128_STORE64(x + 2, v1);
+    V128_STORE64(x + 4, v2); V128_STORE64(x + 6, v3);
 }
 
 TTSORT_NOINLINE static void V128_FN64(V_16)(int64_t *x, int down) {
@@ -1250,24 +1628,21 @@ TTSORT_NOINLINE static void V128_FN64(V_16)(int64_t *x, int down) {
         V128_MM64(v0, v4); V128_MM64(v1, v5); V128_MM64(v2, v6); V128_MM64(v3, v7);
         V128_MM64(v0, v2); V128_MM64(v1, v3); V128_MM64(v4, v6); V128_MM64(v5, v7);
         V128_MM64(v0, v1); V128_MM64(v2, v3); V128_MM64(v4, v5); V128_MM64(v6, v7);
-        V128_STORE64(x + 0,  V128_FN64(V_2_reg)(v0)); V128_STORE64(x + 2,  V128_FN64(V_2_reg)(v1));
-        V128_STORE64(x + 4,  V128_FN64(V_2_reg)(v2)); V128_STORE64(x + 6,  V128_FN64(V_2_reg)(v3));
-        V128_STORE64(x + 8,  V128_FN64(V_2_reg)(v4)); V128_STORE64(x + 10, V128_FN64(V_2_reg)(v5));
-        V128_STORE64(x + 12, V128_FN64(V_2_reg)(v6)); V128_STORE64(x + 14, V128_FN64(V_2_reg)(v7));
+        V128_V_FINISH_PAIR64(v0, v1, 0); V128_V_FINISH_PAIR64(v2, v3, 0);
+        V128_V_FINISH_PAIR64(v4, v5, 0); V128_V_FINISH_PAIR64(v6, v7, 0);
     } else {
         V128_MM64(v4, v0); V128_MM64(v5, v1); V128_MM64(v6, v2); V128_MM64(v7, v3);
         V128_MM64(v2, v0); V128_MM64(v3, v1); V128_MM64(v6, v4); V128_MM64(v7, v5);
         V128_MM64(v1, v0); V128_MM64(v3, v2); V128_MM64(v5, v4); V128_MM64(v7, v6);
-        V128_STORE64(x + 0,  V128_REV2_64(V128_FN64(V_2_reg)(v0)));
-        V128_STORE64(x + 2,  V128_REV2_64(V128_FN64(V_2_reg)(v1)));
-        V128_STORE64(x + 4,  V128_REV2_64(V128_FN64(V_2_reg)(v2)));
-        V128_STORE64(x + 6,  V128_REV2_64(V128_FN64(V_2_reg)(v3)));
-        V128_STORE64(x + 8,  V128_REV2_64(V128_FN64(V_2_reg)(v4)));
-        V128_STORE64(x + 10, V128_REV2_64(V128_FN64(V_2_reg)(v5)));
-        V128_STORE64(x + 12, V128_REV2_64(V128_FN64(V_2_reg)(v6)));
-        V128_STORE64(x + 14, V128_REV2_64(V128_FN64(V_2_reg)(v7)));
+        V128_V_FINISH_PAIR64(v0, v1, 1); V128_V_FINISH_PAIR64(v2, v3, 1);
+        V128_V_FINISH_PAIR64(v4, v5, 1); V128_V_FINISH_PAIR64(v6, v7, 1);
     }
+    V128_STORE64(x + 0,  v0); V128_STORE64(x + 2,  v1);
+    V128_STORE64(x + 4,  v2); V128_STORE64(x + 6,  v3);
+    V128_STORE64(x + 8,  v4); V128_STORE64(x + 10, v5);
+    V128_STORE64(x + 12, v6); V128_STORE64(x + 14, v7);
 }
+#undef V128_V_FINISH_PAIR64
 
 static void V128_FN64(V_pow2)(int64_t *x, long long n, int down) {
     if (n <= 1) return;
@@ -1296,12 +1671,24 @@ static void V128_FN64(sort_pow2)(int64_t *x, long long n, int down) {
     if (n == 16) { V128_FN64(sort_16)(x, down); return; }
 #ifdef V128_REGS_32
     if (n == 32) { V128_FN64(sort_32)(x, down); return; }
+#elif TTSORT_MAX_STACK_BYTES >= 2048
+    if (n == 32) { V128_FN64(sort_32)(x, down); return; }
+#else
+    if (n == 32) {
+        V128_FN64(sort_16)(x, !down);
+        V128_FN64(sort_16)(x + 16, down);
+        V128_FN64(V_pow2)(x, 32, down);
+        return;
+    }
 #endif
 #if TTSORT_MAX_STACK_BYTES >= 2048
     if (n <= 256) { V128_FN64(vpm_leaf_small)(x, n, down); return; }
 #endif
 #if TTSORT_MAX_STACK_BYTES >= 16384
     if (n <= 2048) { V128_FN64(vpm_leaf_l1)(x, n, down); return; }
+#endif
+#if !defined(TTSORT_NO_MALLOC) && TTSORT_MAX_STACK_BYTES >= 2048
+    if (n <= 131072 && V128_FN64(vpm_leaf_l2)(x, n, down)) return;
 #endif
     long long h = n >> 1;
     V128_FN64(sort_pow2)(x, h, !down);
@@ -1365,7 +1752,7 @@ void V128_PUB(int64)(int64_t *x, long long n) {
             case 4: V128_FN64(sort_4)(x, 0); return;
             case 8: V128_FN64(sort_8)(x, 0); return;
             case 16: V128_FN64(sort_16)(x, 0); return;
-#ifdef V128_REGS_32
+#if defined(V128_REGS_32) || TTSORT_MAX_STACK_BYTES >= 2048
             case 32: V128_FN64(sort_32)(x, 0); return;
 #endif
             default: V128_FN64(sort_pow2)(x, n, 0); return;
@@ -1595,6 +1982,7 @@ static inline void V128_FN64(merge_pow2_asc_tk)(int64_t *p, long long n) { V128_
 #undef VPM_REGS_32
 #undef VPM_ENABLE_BLOCKED_F4
 #undef VPM_BLK_MIN_STRIDE
+#undef VPM_NO_VMERGE
 #undef VPM_REVERSE_ONLY
 #undef LM_PFX
 #undef LM_TY
@@ -1677,3 +2065,6 @@ static inline void V128_FN64(merge_pow2_asc_tk)(int64_t *p, long long n) { V128_
 #undef PUB_3STAGE_6_DOWN
 #undef PUB_V_SORT
 #undef PUB_REVERSE
+#undef V128_SPLIT_EO32
+#undef V128_R1_32
+#undef V128_R1_64

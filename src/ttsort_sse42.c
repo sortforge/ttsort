@@ -113,23 +113,38 @@ static inline __m128i tts64_float_flip(__m128i v) {
 } while (0)
 
 #define V128_MM64(a, b) do { \
-    __m128i tt_m = _mm_cmpgt_epi64((a), (b)); \
-    SSE42_NO_PBLEND(tt_m); \
-    __m128i tt_sw = _mm_and_si128(_mm_xor_si128((a), (b)), tt_m); \
-    (a) = _mm_xor_si128((a), tt_sw); \
-    (b) = _mm_xor_si128((b), tt_sw); \
+    __m128d tt_m = _mm_castsi128_pd(_mm_cmpgt_epi64((a), (b))); \
+    __m128d tt_a = _mm_castsi128_pd((a)), tt_b = _mm_castsi128_pd((b)); \
+    (a) = _mm_castpd_si128(_mm_blendv_pd(tt_a, tt_b, tt_m)); \
+    (b) = _mm_castpd_si128(_mm_blendv_pd(tt_b, tt_a, tt_m)); \
 } while (0)
 
 #define V128_MIN64(a, b) do { \
-    __m128i tt_m = _mm_cmpgt_epi64((a), (b)); \
-    SSE42_NO_PBLEND(tt_m); \
-    (a) = _mm_xor_si128((a), _mm_and_si128(_mm_xor_si128((a), (b)), tt_m)); \
+    __m128d tt_m = _mm_castsi128_pd(_mm_cmpgt_epi64((a), (b))); \
+    (a) = _mm_castpd_si128(_mm_blendv_pd(_mm_castsi128_pd((a)), _mm_castsi128_pd((b)), tt_m)); \
 } while (0)
 
 #define V128_REV4_32(v)       _mm_shuffle_epi32((v), _MM_SHUFFLE(0, 1, 2, 3))
 #define V128_REV2_64(v)       _mm_shuffle_epi32((v), _MM_SHUFFLE(1, 0, 3, 2))
 #define V128_SWAP_PAIRS32(v)  _mm_shuffle_epi32((v), _MM_SHUFFLE(2, 3, 0, 1))
 #define V128_SWAP_HALVES32(v) _mm_shuffle_epi32((v), _MM_SHUFFLE(1, 0, 3, 2))
+#define V128_SPLIT_EO32(a, b) do { \
+    __m128 tt_fa = _mm_castsi128_ps((a)), tt_fb = _mm_castsi128_ps((b)); \
+    (a) = _mm_castps_si128(_mm_shuffle_ps(tt_fa, tt_fb, 0x88)); \
+    (b) = _mm_castps_si128(_mm_shuffle_ps(tt_fa, tt_fb, 0xDD)); \
+} while (0)
+#define V128_R1_32(vk, vm) do { \
+    __m128i r1_lo = *(vk), r1_hi = _mm_shuffle_epi32(*(vm), _MM_SHUFFLE(2, 3, 0, 1)); \
+    V128_MM32(r1_lo, r1_hi); \
+    *(vk) = _mm_blend_epi16(r1_lo, r1_hi, 0xCC); \
+    *(vm) = _mm_shuffle_epi32(_mm_blend_epi16(r1_hi, r1_lo, 0xCC), _MM_SHUFFLE(2, 3, 0, 1)); \
+} while (0)
+#define V128_R1_64(vk, vm) do { \
+    __m128i r1_lo = *(vk), r1_hi = _mm_shuffle_epi32(*(vm), _MM_SHUFFLE(1, 0, 3, 2)); \
+    V128_MM64(r1_lo, r1_hi); \
+    *(vk) = _mm_blend_epi16(r1_lo, r1_hi, 0xF0); \
+    *(vm) = _mm_alignr_epi8(r1_hi, r1_lo, 8); \
+} while (0)
 
 #define V128_TRN1_32(a, b) _mm_blend_epi16((a), _mm_slli_epi64((b), 32), 0xCC)
 #define V128_TRN2_32(a, b) _mm_blend_epi16(_mm_srli_epi64((a), 32), (b), 0xCC)
