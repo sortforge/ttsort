@@ -257,13 +257,24 @@ def main() -> int:
                     f"(sse_norm={b_sse_norm!r}, sse_noalloc={b_sse_noalloc!r})"
                 )
             sf, sl, sb, sfl, sfb = collect_gcov(
-                args.gcov, [("sse_norm", sse_norm_dir), ("sse_noalloc", sse_noalloc_dir)], ["sse42"]
+                args.gcov, [("sse_norm", sse_norm_dir), ("sse_noalloc", sse_noalloc_dir)], ["sse42", "dispatch"]
             )
             tu_funcs["sse42"] = sf["sse42"]
             tu_lines["sse42"] = sl["sse42"]
             tu_branches["sse42"] = sb["sse42"]
-            file_lines.update(sfl)
-            file_branches.update(sfb)
+            file_lines.update({k: v for k, v in sfl.items() if k[0] == "sse42"})
+            file_branches.update({k: v for k, v in sfb.items() if k[0] == "sse42"})
+            for nm, cnt in sf["dispatch"].items():
+                if nm in tu_funcs["dispatch"]:
+                    tu_funcs["dispatch"][nm] += cnt
+            for key, cnt in sl["dispatch"].items():
+                if key in tu_lines["dispatch"]:
+                    tu_lines["dispatch"][key] += cnt
+            for fk, lines_map in sfl.items():
+                if fk[0] == "dispatch" and fk in file_lines:
+                    for lno, cnt in lines_map.items():
+                        if lno in file_lines[fk]:
+                            file_lines[fk][lno] += cnt
             runnable = runnable + ["sse42"]
 
         print(f"Coverage summary [active={active_backend}, merged: normal + noalloc + OOM]:")

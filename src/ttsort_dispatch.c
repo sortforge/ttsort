@@ -231,9 +231,7 @@ static const struct ttsort_vtable *ttsort_detect(void) {
             if (((xcr0 & 0xE6ULL) == 0xE6ULL) && ((ebx & avx512_bits) == avx512_bits)) return &vt_avx512;
 #endif
 #ifdef TTSORT_ENABLE_AVX2
-            if (((xcr0 & 0x6ULL) == 0x6ULL) && (ebx & (1u << 5))) {
-                return &vt_avx2;
-            }
+            if (((xcr0 & 0x6ULL) == 0x6ULL) && (ebx & (1u << 5))) return &vt_avx2;
 #endif
         }
 #endif
