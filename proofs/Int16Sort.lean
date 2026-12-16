@@ -3,6 +3,7 @@ module
 public import SelectBitSlice
 public import VerticalTransposeSort
 public import TopK.Algebra
+public import VpmSort.Smooth3
 
 @[expose] public section
 
@@ -108,5 +109,13 @@ theorem bitonicNet_isSorted (k : Nat) (v : Nat → Bool) : IsSorted (2 ^ k) (bit
 theorem bitonicLane8_sorts  (v : Nat → Bool) : ∀ i, i < 8  → bitonicNet 3 v i = sorted01 8  (countOnes 8  v) i := bitonicNet_sorts 3 v
 theorem bitonicLane16_sorts (v : Nat → Bool) : ∀ i, i < 16 → bitonicNet 4 v i = sorted01 16 (countOnes 16 v) i := bitonicNet_sorts 4 v
 theorem bitonicLane32_sorts (v : Nat → Bool) : ∀ i, i < 32 → bitonicNet 5 v i = sorted01 32 (countOnes 32 v) i := bitonicNet_sorts 5 v
+
+/-- AVX2 (`w=4`, 16 lanes) and AVX-512BW (`w=5`, 32 lanes) smooth-3 `int16` VPM-Sort (`N=768`: `M=48` and `M=24`). -/
+theorem int16_vpm_smooth3_sorts (w m : Nat) (revHi : Bool) (cols : Nat → Nat → Bool) (ws : Nat → Nat)
+    (hws : ∀ c, c < 2 ^ w → ws c ≤ 3 * 2 ^ m)
+    (hcol : ∀ c i, c < 2 ^ w → i < 3 * 2 ^ m → cols c i = sorted01 (3 * 2 ^ m) (ws c) i) :
+    ∀ idx, idx < 2 ^ w * (3 * 2 ^ m) →
+      VpmSort.vtMergeCols3 m revHi w cols idx = sorted01 (2 ^ w * (3 * 2 ^ m)) (sumWeights (2 ^ w) ws) idx :=
+  VpmSort.vtSort3_sorts m w revHi cols ws hws hcol
 
 end Int16Sort

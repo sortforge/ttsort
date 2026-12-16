@@ -1,22 +1,12 @@
 module
 
-public import BinaryVerif.Plan
+public import BinaryVerif.Smooth3Plan
 
 @[expose] public section
 
 namespace BinaryVerif
 
 open PeriodicMerge VerticalTransposeSort VpmSort
-
-abbrev BuildFuelSpec (fuel : Nat) : Prop :=
-  ∀ (p : Plan), p.measure ≤ fuel → p.valid = true →
-    ∀ (ws : Array Nat), ws.size = p.len →
-    ∀ (st : Builder), st.wf → (∀ i, i < p.len → ws.getD i 0 < st.size) →
-    let (out, st') := Plan.buildFuel fuel p ws st
-    st'.wf ∧ st.Extends st' ∧ out.size = p.len ∧ (∀ i, i < p.len → out.getD i 0 < st'.size) ∧
-    (∀ v i, i < p.len → st'.evalW v (out.getD i 0) =
-      let w := countOnes p.len (fun j => st.evalW v (ws.getD j 0))
-      if p.isDown then decide (i < w) else sorted01 p.len w i)
 
 private theorem buildFuel_vpm4d4 (fuel : Nat) (ih : BuildFuelSpec fuel) (b k : Nat) (pebble : Bool)
     (hm : (Plan.vpm4d4 b k pebble).measure ≤ fuel + 1) (hval : (Plan.vpm4d4 b k pebble).valid = true)
@@ -219,8 +209,10 @@ theorem Plan.buildFuel_spec (fuel : Nat) : BuildFuelSpec fuel := by
     | sort8       => exact small_net_helper sort8_net 8 (by decide) (by decide) sort8_sorts ws hws_sz st hwf hws_lt
     | vs16_32     => exact small_net_helper vs16_32_net 16 (by decide) (by decide) vs16_32_sorts ws hws_sz st hwf hws_lt
     | vs16_pebble => exact small_net_helper vs16_pebble_net 16 (by decide) (by decide) vs16_pebble_sorts ws hws_sz st hwf hws_lt
+    | vsort96     => exact Builder.vsort96_spec ws hws_sz st hwf hws_lt
     | vpm4d4 b k pebble      => exact buildFuel_vpm4d4 fuel ih b k pebble hm hval ws hws_sz st hwf hws_lt
     | vtSort w m colPlan d   => exact buildFuel_vtSort fuel ih w m colPlan d hm hval ws hws_sz st hwf hws_lt
+    | vtSort3 w m colPlan rv => exact buildFuel_vtSort3 fuel ih w m colPlan rv hm hval ws hws_sz st hwf hws_lt
     | bitonicJoin k l r =>
       simp only [Plan.valid, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', decide_eq_true_eq] at hval
       rcases hval with ⟨⟨⟨⟨⟨⟨hl_val, hr_val⟩, hl_len⟩, hl_down⟩, hr_down⟩, hr_pos⟩, hr_le⟩

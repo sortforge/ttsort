@@ -17,7 +17,7 @@ def plan_i32_64   : Plan := .vtSort 3 3 .sort8 false
 def plan_i32_128  : Plan := .vtSort 3 4 .vs16_32 false
 def plan_i32_256  : Plan := .bitonicJoin 7 (.vtSort 3 4 .vs16_32 true) (.vtSort 3 4 .vs16_32 false)
 def plan_i32_512d : Plan := .vtSort 3 6 (.vpm4d4 4 1 true) true
-def plan_i32_761  : Plan := .bitonicJoin 9 plan_i32_512d (.padInf 249 256 plan_i32_256)
+def plan_i32_761  : Plan := .padInf 761 768 (.vtSort3 3 5 .vsort96)
 def plan_i32_1024 : Plan := .vtSort 3 7 (.vpm4d4 2 2 true) false
 
 def plan_i64_16   : Plan := .vtSort 2 2 .sort4 false
@@ -33,6 +33,7 @@ def plan_avx512_i64_64   : Plan := .vtSort 3 3 .sort8 false
 def plan_avx512_i64_128  : Plan := .vtSort 3 4 .vs16_32 false
 def plan_avx512_i64_256  : Plan := .vtSort 3 5 (.vpm4d4 2 1 false) false
 def plan_avx512_i64_512  : Plan := .vtSort 3 6 (.vpm4d4 4 1 false) false
+def plan_avx512_i64_761  : Plan := .padInf 761 768 (.vtSort3 3 5 .vsort96 true)
 
 def plan_avx512_i32_64   : Plan := .vtSort 4 2 .sort4 false
 def plan_avx512_i32_128  : Plan := .vtSort 4 3 .sort8 false
@@ -76,6 +77,7 @@ theorem plan_avx512_i64_64_sorts_int   (t : Int) (v : Nat → Int) (h : ∀ i, i
 theorem plan_avx512_i64_128_sorts_int  (t : Int) (v : Nat → Int) (h : ∀ i, i < 128 → v i ≤ t)  : PlanSortsInt plan_avx512_i64_128 t v  := Plan.compile_sorts_int _ (by decide) (by decide) t v h
 theorem plan_avx512_i64_256_sorts_int  (t : Int) (v : Nat → Int) (h : ∀ i, i < 256 → v i ≤ t)  : PlanSortsInt plan_avx512_i64_256 t v  := Plan.compile_sorts_int _ (by decide) (by decide) t v h
 theorem plan_avx512_i64_512_sorts_int  (t : Int) (v : Nat → Int) (h : ∀ i, i < 512 → v i ≤ t)  : PlanSortsInt plan_avx512_i64_512 t v  := Plan.compile_sorts_int _ (by decide) (by decide) t v h
+theorem plan_avx512_i64_761_sorts_int  (t : Int) (v : Nat → Int) (h : ∀ i, i < 761 → v i ≤ t)  : PlanSortsInt plan_avx512_i64_761 t v  := Plan.compile_sorts_int _ (by decide) (by decide) t v h
 theorem plan_avx512_i32_64_sorts_int   (t : Int) (v : Nat → Int) (h : ∀ i, i < 64 → v i ≤ t)   : PlanSortsInt plan_avx512_i32_64 t v   := Plan.compile_sorts_int _ (by decide) (by decide) t v h
 theorem plan_avx512_i32_128_sorts_int  (t : Int) (v : Nat → Int) (h : ∀ i, i < 128 → v i ≤ t)  : PlanSortsInt plan_avx512_i32_128 t v  := Plan.compile_sorts_int _ (by decide) (by decide) t v h
 theorem plan_avx512_i32_256_sorts_int  (t : Int) (v : Nat → Int) (h : ∀ i, i < 256 → v i ≤ t)  : PlanSortsInt plan_avx512_i32_256 t v  := Plan.compile_sorts_int _ (by decide) (by decide) t v h

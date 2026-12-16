@@ -28,6 +28,7 @@ def main (args : List String) : IO Unit := do
     , ("ttsort_avx512_int64_128",  plan_avx512_i64_128)
     , ("ttsort_avx512_int64_256",  plan_avx512_i64_256)
     , ("ttsort_avx512_int64_512",  plan_avx512_i64_512)
+    , ("ttsort_avx512_int64_761",  plan_avx512_i64_761)
     , ("ttsort_avx512_int32_64",   plan_avx512_i32_64)
     , ("ttsort_avx512_int32_128",  plan_avx512_i32_128)
     , ("ttsort_avx512_int32_256",  plan_avx512_i32_256)

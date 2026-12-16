@@ -607,7 +607,7 @@ static void VPM_FN(vpm_vsort)(VPM_TY *x, long long M) {
 }
 
 #ifndef VPM_NO_VMERGE
-static void VPM_FN(vmerge_8)(VPM_TY *x) {
+TTSORT_NOINLINE static void VPM_FN(vmerge_8)(VPM_TY *x) {
     VPM_VEC x0 = VPM_LOAD(x + 0 * VPM_LANES), x1 = VPM_LOAD(x + 1 * VPM_LANES);
     VPM_VEC x2 = VPM_LOAD(x + 2 * VPM_LANES), x3 = VPM_LOAD(x + 3 * VPM_LANES);
     VPM_VEC x4 = VPM_LOAD(x + 4 * VPM_LANES), x5 = VPM_LOAD(x + 5 * VPM_LANES);
