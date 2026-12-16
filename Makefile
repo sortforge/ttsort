@@ -1,6 +1,6 @@
 CC      ?= cc
 AR      ?= ar
-VERSION := 0.1.0
+VERSION := 0.2.0
 CFLAGS  ?= -O3 -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -Werror -Iinclude -Isrc
 HDRS    := include/ttsort.h src/ttsort_internal.h src/ttsort_vpm.inc src/ttsort_merge.inc \
            src/ttsort_topk.inc src/ttsort_topk_vec.inc src/ttsort_compact.inc \

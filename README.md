@@ -6,7 +6,7 @@
 [![Lean 4](https://img.shields.io/badge/lean-4-4c566a?style=flat)](proofs/)
 [![CI](https://github.com/sortforge/ttsort/actions/workflows/ci.yml/badge.svg)](https://github.com/sortforge/ttsort/actions/workflows/ci.yml)
 
-[Website](https://sortforge.github.io/ttsort/) | [Benchmarks](bench/) | [C API](include/ttsort.h) | [Rust](rust/) | [Proofs](proofs/) | [Security](SECURITY.md) | [SortForge](https://sortforge.github.io/)
+[Website](https://sortforge.github.io/ttsort/) | [Benchmarks](bench/) | [C API](include/ttsort.h) | [Rust](rust/) | [Zig](zig/) | [Proofs](proofs/) | [Security](SECURITY.md) | [SortForge](https://sortforge.github.io/)
 
 ttsort is a library for sorting, selecting, and compacting numeric arrays in constant time. It ships as zero-dependency C99 with no_std Rust and Zig bindings. It dispatches at runtime across x86-64 (AVX-512, AVX2, SSE4.2), ARM64 (SVE, NEON), RISC-V (RVV 1.0), WebAssembly SIMD128, and portable C99.
 
@@ -48,7 +48,7 @@ ttsort::topk(&xs, &mut out);
 const ttsort = @import("ttsort");
 
 ttsort.sort(i32, xs);
-ttsort.topk(i32, xs, out);
+const top = ttsort.topk(i32, xs, out);
 ```
 
 ## Verification

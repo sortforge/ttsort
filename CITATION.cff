@@ -2,8 +2,8 @@ cff-version: 1.2.0
 title: "ttsort: Fast, formally verified constant-time SIMD sort"
 message: "If you use ttsort in academic work or benchmarks, please cite it as below."
 type: software
-version: 0.1.0
-date-released: 2026-12-12
+version: 0.2.0
+date-released: 2026-12-16
 license:
   - MIT
   - Apache-2.0

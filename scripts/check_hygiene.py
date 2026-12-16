@@ -28,12 +28,16 @@ def check_versions(errors: list[str]) -> None:
     cm = re.search(r"project\(ttsort\s+VERSION\s+([0-9.]+)", (ROOT / "CMakeLists.txt").read_text())
     cg = re.search(r'^version\s*=\s*"([0-9.]+)"', (ROOT / "Cargo.toml").read_text(), re.M)
     cf = re.search(r"^version:\s*([0-9.]+)", (ROOT / "CITATION.cff").read_text(), re.M)
+    zg = re.search(r'\.version\s*=\s*"([0-9.]+)"', (ROOT / "build.zig.zon").read_text())
+    lk = re.search(r'^version\s*=\s*"([0-9.]+)"', (ROOT / "proofs/lakefile.toml").read_text(), re.M)
     for name, m in [
         ("include/ttsort.h banner", hb),
         ("Makefile", mk),
         ("CMakeLists.txt", cm),
         ("Cargo.toml", cg),
         ("CITATION.cff", cf),
+        ("build.zig.zon", zg),
+        ("proofs/lakefile.toml", lk),
     ]:
         if not m or m.group(1) != h_ver:
             got = m.group(1) if m else "<missing>"
