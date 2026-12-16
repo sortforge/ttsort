@@ -228,6 +228,9 @@ static inline tt512_i32x16 tt512_rev16_v16si(tt512_i32x16 v) {
 #define VPM_LANES             8
 #define VPM_REGS_32           1
 #define VPM_ENABLE_BLOCKED_F4 1
+#if TTSORT_MAX_STACK_BYTES >= 8192
+#define VPM_ENABLE_SMOOTH3    1
+#endif
 #include "ttsort_vpm.inc"
 
 #define VPM_PFX               tt512_u64
@@ -2169,6 +2172,51 @@ DEF_TT512_64_VPM(tt512_u64, uint64_t, MINMAX64U_512)
 #undef DEF_TT512_64_VPM
 #undef TT512_64_VMERGE8_MM
 
+#if TTSORT_MAX_STACK_BYTES >= 8192
+#define TT512_64_DEF_R_3W32(RN, LFN) \
+TTSORT_NOINLINE static void tt512_64_##RN##_3w32(int64_t *src, int64_t *dst) { \
+    for (int i = 0; i < 16; i++) { \
+        long long o1 = i * 8, o2 = (31 - i) * 8; \
+        __m512i a0 = LOAD512(src + o1),       b2 = LOAD512(src + 512 + o2); LFN(&a0, &b2); \
+        __m512i b0 = LOAD512(src + o2),       a2 = LOAD512(src + 512 + o1); LFN(&b0, &a2); \
+        __m512i a1 = LOAD512(src + 256 + o1), b1 = LOAD512(src + 256 + o2); LFN(&a1, &b1); \
+        MINMAX64_512(a0, a1); MINMAX64_512(a1, a2); MINMAX64_512(a0, a1); \
+        STORE512(dst + o1, a0); STORE512(dst + 256 + o1, a1); STORE512(dst + 512 + o1, a2); \
+        MINMAX64_512(b0, b1); MINMAX64_512(b1, b2); MINMAX64_512(b0, b1); \
+        STORE512(dst + o2, b0); STORE512(dst + 256 + o2, b1); STORE512(dst + 512 + o2, b2); \
+    } \
+}
+TT512_64_DEF_R_3W32(r1, tt512_64_lane_r1)
+TT512_64_DEF_R_3W32(r2, tt512_64_lane_r2)
+TT512_64_DEF_R_3W32(r4, tt512_64_lane_r4)
+#undef TT512_64_DEF_R_3W32
+
+TTSORT_NOINLINE static void tt512_64_vpm_finish_96(int64_t *x) {
+    TTSORT_ALIGN64 int64_t tmp[768];
+    tt512_64_vpm_vsort_48(x);
+    for (int i = 0; i < 24; i++) {
+        __m512i a = LOAD512(x + 8 * i), b = LOAD512(x + 8 * (47 - i));
+        STORE512(x + 8 * i, b); STORE512(x + 8 * (47 - i), a);
+    }
+    tt512_64_vpm_vsort_48(x + 384);
+    for (int i = 0; i < 256; i += 8) {
+        __m512i a = LOAD512(x + i), b = LOAD512(x + 256 + i), c = LOAD512(x + 512 + i);
+        MINMAX64_512(a, b); MINMAX64_512(b, c); MINMAX64_512(a, b);
+        STORE512(x + i, a); STORE512(x + 256 + i, b); STORE512(x + 512 + i, c);
+    }
+    tt512_64_vmerge_up(x, 32); tt512_64_vmerge_up(x + 256, 32); tt512_64_vmerge_up(x + 512, 32);
+    tt512_64_r1_3w32(x, x);
+    tt512_64_vmerge_up(x, 32); tt512_64_vmerge_up(x + 256, 32); tt512_64_vmerge_up(x + 512, 32);
+    tt512_64_r2_3w32(x, x);
+    tt512_64_vmerge_up(x, 32); tt512_64_vmerge_up(x + 256, 32); tt512_64_vmerge_up(x + 512, 32);
+    tt512_64_r4_3w32(x, tmp);
+    tt512_64_vmerge_transpose_out(tmp,       x, 32, 96,  0, 0);
+    tt512_64_vmerge_transpose_out(tmp + 256, x, 32, 96, 32, 0);
+    tt512_64_vmerge_transpose_out(tmp + 512, x, 32, 96, 64, 0);
+    ttsort_secure_zero(tmp, sizeof tmp);
+}
+#endif
+
 #if TTSORT_MAX_STACK_BYTES >= 4096
 TTSORT_NOINLINE static void tt512_64_vpm_leaf_small(int64_t *x, long long n, int down) {
     TTSORT_ALIGN64 int64_t tmp[512];
@@ -2328,6 +2376,16 @@ TTSORT_NOINLINE static void tt512_64_sort_pad(int64_t *x, long long n, long long
     ttsort_secure_zero(buf, (size_t)cap * sizeof *buf);
 }
 
+#if TTSORT_MAX_STACK_BYTES >= 8192
+TTSORT_NOINLINE static void tt512_64_sort_pad96(int64_t *x, long long n) {
+    TTSORT_ALIGN64 int64_t buf[768];
+    tt512_64_pad_in(buf, x, n, 768);
+    tt512_64_vpm_finish_96(buf);
+    tt512_64_pad_out(x, buf, n);
+    ttsort_secure_zero(buf, sizeof buf);
+}
+#endif
+
 #define PUB_PFX           tt512_64
 #define PUB_B             avx512
 #define PUB_BITS          64
@@ -2388,6 +2446,8 @@ void ttsort_avx512_int64(int64_t *x, long long n) {
     }
     if (n >= 385 && n < 512) { tt512_64_sort_pad(x, n, 512); return; }
 #if TTSORT_MAX_STACK_BYTES >= 8192
+    if (n == 768)             { tt512_64_vpm_finish_96(x); return; }
+    if (n >= 705 && n < 768)  { tt512_64_sort_pad96(x, n); return; }
     if (n >= 769 && n < 1024){ tt512_64_sort_pad(x, n, 1024); return; }
 #endif
     tt512_64_sort_tail(x, n);
