@@ -2,8 +2,10 @@
  *
  * Butterfly threshold rule:
  *   swap(B, s, i) = (i >= (p_M & (d - 1))) ^ ((p_M >> s) & 1)
- * Iterative ascending set-bit decomposition handles arbitrary N with zero
- * padding, zero recursion, zero div, O(1) space, and stable marked order.
+ * Ascending set-bit decomposition handles arbitrary N with zero padding, zero
+ * heap allocation, zero division, and stable marked order. Power-of-2 blocks
+ * split recursively into L1-resident leaves (O(log N) call depth, <= 2 KiB
+ * fixed stack prefix table) to avoid L2/L3 cache thrashing at large N.
  *
  * Required macros before #include:
  *   CMP_PFX     - symbol prefix (avx512, avx2, neon, sse42, wasm128, rvv, portable)
@@ -21,6 +23,36 @@
 #else
 #define CMP_AINLINE static inline
 #define CMP_NO_PBLEND(v) ((void)(v))
+#endif
+
+#if CMP_BACKEND == 3
+/* Register barriers keep AVX-512 blends strictly reg-to-reg so LLVM cannot fold
+ * load/store + mask_mov into secret-masked memory ops (vpblendm mem / vmovdqu{k}). */
+CMP_AINLINE void CMP_FN(cswap_v512_u32)(void *pa, void *pb, __mmask16 m) {
+    __m512i va = _mm512_loadu_si512(pa);
+    __m512i vb = _mm512_loadu_si512(pb);
+    CMP_NO_PBLEND(va);
+    CMP_NO_PBLEND(vb);
+    __m512i oa = _mm512_mask_mov_epi32(va, m, vb);
+    __m512i ob = _mm512_mask_mov_epi32(vb, m, va);
+    CMP_NO_PBLEND(oa);
+    CMP_NO_PBLEND(ob);
+    _mm512_storeu_si512(pa, oa);
+    _mm512_storeu_si512(pb, ob);
+}
+
+CMP_AINLINE void CMP_FN(cswap_v512_u64)(void *pa, void *pb, __mmask8 m) {
+    __m512i va = _mm512_loadu_si512(pa);
+    __m512i vb = _mm512_loadu_si512(pb);
+    CMP_NO_PBLEND(va);
+    CMP_NO_PBLEND(vb);
+    __m512i oa = _mm512_mask_mov_epi64(va, m, vb);
+    __m512i ob = _mm512_mask_mov_epi64(vb, m, va);
+    CMP_NO_PBLEND(oa);
+    CMP_NO_PBLEND(ob);
+    _mm512_storeu_si512(pa, oa);
+    _mm512_storeu_si512(pb, ob);
+}
 #endif
 
 /* Streaming constant-time sum of normalized marks in marks[0..n-1]. */
@@ -122,26 +154,14 @@ CMP_AINLINE void CMP_FN(cswap_u64)(uint64_t *a, uint64_t *b, uint64_t sw) {
     int s = (start_s);                                                            \
     for (long long d = (start_d); d < size; d <<= 1, s++) {                       \
         long long step = d << 1;                                                  \
-        if (use_cache) {                                                          \
-            for (long long b = 0; b < size; b += step) {                          \
-                uint64_t pM = (uint64_t)P_vec[((b + d) >> (shift_l)) - 1];        \
-                uint64_t thr = pM & (uint64_t)(d - 1);                            \
-                uint32_t flip = (uint32_t)((pM >> s) & 1ULL);                     \
-                OUTER_CALL;                                                       \
-            }                                                                     \
-        } else {                                                                  \
-            uint64_t pB = z;                                                      \
-            for (long long b = 0; b < size; b += step) {                          \
-                uint64_t mL = CMP_FN(cmp_sum_marks)(marks + b, d);                \
-                uint64_t pM = pB + mL;                                            \
-                uint64_t thr = pM & (uint64_t)(d - 1);                            \
-                uint32_t flip = (uint32_t)((pM >> s) & 1ULL);                     \
-                OUTER_CALL;                                                       \
-                pB = pM + CMP_FN(cmp_sum_marks)(marks + b + d, d);                \
-            }                                                                     \
+        for (long long b = 0; b < size; b += step) {                              \
+            uint64_t pM = (uint64_t)P_vec[((b + d) >> (shift_l)) - 1];            \
+            uint64_t thr = pM & (uint64_t)(d - 1);                                \
+            uint32_t flip = (uint32_t)((pM >> s) & 1ULL);                         \
+            OUTER_CALL;                                                           \
         }                                                                         \
     }                                                                             \
-    if (use_cache) ttsort_secure_zero(P_vec, sizeof P_vec);                       \
+    ttsort_secure_zero(P_vec, (size_t)(size >> (shift_l)) * sizeof P_vec[0]);     \
 } while (0)
 
 #define CMP_ASC_DECOMP(POW2_EXPR, OUTER_CALL) do {                                \
@@ -175,10 +195,7 @@ TTSORT_NOINLINE static void CMP_FN(cmp_outer_u32)(uint32_t *a, uint32_t *b, long
         __m512i v_thr  = _mm512_set1_epi32((int32_t)(uint32_t)thr);
         for (; i + 16 <= len; i += 16) {
             __mmask16 m = _mm512_cmpge_epu32_mask(v_idx, v_thr) ^ fmask;
-            __m512i va = _mm512_loadu_si512((const void *)(a + i));
-            __m512i vb = _mm512_loadu_si512((const void *)(b + i));
-            _mm512_storeu_si512((void *)(a + i), _mm512_mask_mov_epi32(va, m, vb));
-            _mm512_storeu_si512((void *)(b + i), _mm512_mask_mov_epi32(vb, m, va));
+            CMP_FN(cswap_v512_u32)(a + i, b + i, m);
             v_idx = _mm512_add_epi32(v_idx, v_step);
         }
     }
@@ -284,13 +301,12 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_small_u32)(uint32_t *x, const ui
     CMP_POW2_SMALL_SCALAR(uint32_t, CMP_FN(cswap_u32), x, marks, size, z);
 }
 
-/* Power-of-2 ORCompact for u32 with fused inner butterfly + 2 KiB P_vec cache. */
-TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t *marks,
-                                                     long long size, uint64_t z) {
+/* L1-resident power-of-2 ORCompact leaf for u32 with fused inner butterfly. */
+TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32_leaf)(uint32_t *x, const uint8_t *marks,
+                                                          long long size, uint64_t z) {
 #if CMP_BACKEND == 3
     if (size < 16) return CMP_FN(cmp_pow2_small_u32)(x, marks, size, z);
-    uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 16LL);
+    uint32_t P_vec[256];
     const uint32_t ob = ttsort_optblocker_32;
     uint64_t running = z;
     /* Fused single-pass in-register butterfly for s = 0, 1, 2, 3 (L = 16).
@@ -311,7 +327,7 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
             if (j == 10) q12 = (uint32_t)r;
         }
         running = r;
-        if (use_cache) P_vec[c >> 4] = (uint32_t)running;
+        P_vec[c >> 4] = (uint32_t)running;
 
         __m512i v = _mm512_loadu_si512((const void *)(x + c));
 
@@ -342,7 +358,6 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
 #elif CMP_BACKEND == 2
     if (size < 8) return CMP_FN(cmp_pow2_small_u32)(x, marks, size, z);
     uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 8LL);
     const uint32_t ob = ttsort_optblocker_32;
     uint64_t running = z;
     const __m256i v_bits = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
@@ -357,7 +372,7 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
         uint64_t q7 = q6 + (uint64_t)ttsort_ct_norm_mark(marks[c + 6]);
         uint64_t q8 = q7 + (uint64_t)ttsort_ct_norm_mark(marks[c + 7]);
         running = q8;
-        if (use_cache) P_vec[c >> 3] = (uint32_t)running;
+        P_vec[c >> 3] = (uint32_t)running;
 
         __m256i v = _mm256_loadu_si256((const __m256i *)(x + c));
 
@@ -402,7 +417,6 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
 #elif CMP_BACKEND == 4
     if (size < 4) return CMP_FN(cmp_pow2_small_u32)(x, marks, size, z);
     uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 4LL);
     uint64_t running = z;
     static const uint32_t bits4[4] = {1u, 2u, 4u, 8u};
     const uint32x4_t v_bits = vld1q_u32(bits4);
@@ -412,7 +426,7 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
         uint64_t q3 = q2 + (uint64_t)ttsort_ct_norm_mark(marks[c + 2]);
         uint64_t q4 = q3 + (uint64_t)ttsort_ct_norm_mark(marks[c + 3]);
         running = q4;
-        if (use_cache) P_vec[c >> 2] = (uint32_t)running;
+        P_vec[c >> 2] = (uint32_t)running;
 
         uint32x4_t v = vld1q_u32(x + c);
         uint32_t t0 = (1u ^ ((uint32_t)q1 & 1u)) | ((1u ^ ((uint32_t)q3 & 1u)) << 2);
@@ -430,7 +444,6 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
 #elif CMP_BACKEND == 5
     if (size < 4) return CMP_FN(cmp_pow2_small_u32)(x, marks, size, z);
     uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 4LL);
     const uint32_t ob = ttsort_optblocker_32;
     uint64_t running = z;
     const __m128i v_bits = _mm_setr_epi32(1, 2, 4, 8);
@@ -440,7 +453,7 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
         uint64_t q3 = q2 + (uint64_t)ttsort_ct_norm_mark(marks[c + 2]);
         uint64_t q4 = q3 + (uint64_t)ttsort_ct_norm_mark(marks[c + 3]);
         running = q4;
-        if (use_cache) P_vec[c >> 2] = (uint32_t)running;
+        P_vec[c >> 2] = (uint32_t)running;
 
         __m128i v = _mm_loadu_si128((const __m128i *)(x + c));
         uint32_t t0 = (1u ^ ((uint32_t)q1 & 1u)) | ((1u ^ ((uint32_t)q3 & 1u)) << 2);
@@ -468,7 +481,6 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
 #elif CMP_BACKEND == 6
     if (size < 4) return CMP_FN(cmp_pow2_small_u32)(x, marks, size, z);
     uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 4LL);
     uint64_t running = z;
     const v128_t v_bits = wasm_u32x4_make(1u, 2u, 4u, 8u);
     for (long long c = 0; c < size; c += 4) {
@@ -477,7 +489,7 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
         uint64_t q3 = q2 + (uint64_t)ttsort_ct_norm_mark(marks[c + 2]);
         uint64_t q4 = q3 + (uint64_t)ttsort_ct_norm_mark(marks[c + 3]);
         running = q4;
-        if (use_cache) P_vec[c >> 2] = (uint32_t)running;
+        P_vec[c >> 2] = (uint32_t)running;
 
         v128_t v = wasm_v128_load(x + c);
         uint32_t t0 = (1u ^ ((uint32_t)q1 & 1u)) | ((1u ^ ((uint32_t)q3 & 1u)) << 2);
@@ -498,13 +510,12 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
     const int shift_l = 2;
 #else
     if (size <= 16) return CMP_FN(cmp_pow2_small_u32)(x, marks, size, z);
-    uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 16LL);
+    uint32_t P_vec[256];
     uint64_t running = z;
     for (long long c = 0; c < size; c += 16) {
         uint64_t m_c = CMP_FN(cmp_pow2_small_u32)(x + c, marks + c, 16, running);
         running += m_c;
-        if (use_cache) P_vec[c >> 4] = (uint32_t)running;
+        P_vec[c >> 4] = (uint32_t)running;
     }
     const int start_s = 4;
     const long long start_d = 16;
@@ -514,6 +525,28 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t 
     CMP_OUTER_STAGES(start_s, start_d, shift_l,
                      CMP_FN(cmp_outer_u32)(x + b, x + b + d, d, thr, flip));
     return running - z;
+}
+
+#if (CMP_BACKEND == 4) || (CMP_BACKEND == 5) || (CMP_BACKEND == 6)
+#define CMP_U32_LEAF_MAX 2048LL
+#else
+#define CMP_U32_LEAF_MAX 4096LL
+#endif
+
+/* Cache-oblivious recursive ORCompact for power-of-2 u32 blocks. */
+static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t *marks,
+                                     long long size, uint64_t z) {
+    if (size <= CMP_U32_LEAF_MAX) {
+        return CMP_FN(cmp_pow2_u32_leaf)(x, marks, size, z);
+    }
+    long long half = size >> 1;
+    uint64_t mL = CMP_FN(cmp_pow2_u32)(x, marks, half, z);
+    uint64_t pM = z + mL;
+    uint64_t mR = CMP_FN(cmp_pow2_u32)(x + half, marks + half, half, pM);
+    uint64_t thr = pM & (uint64_t)(half - 1);
+    uint32_t flip = (uint32_t)((pM >> ttsort_ctz64((uint64_t)half)) & 1ULL);
+    CMP_FN(cmp_outer_u32)(x, x + half, half, thr, flip);
+    return mL + mR;
 }
 
 long long CMP_FN(compact_u32)(uint32_t *x, const uint8_t *marks, long long n) {
@@ -534,10 +567,7 @@ TTSORT_NOINLINE static void CMP_FN(cmp_outer_u64)(uint64_t *a, uint64_t *b, long
     __m512i v_thr  = _mm512_set1_epi64((int64_t)thr);
     for (; i + 8 <= len; i += 8) {
         __mmask8 m = _mm512_cmpge_epu64_mask(v_idx, v_thr) ^ fmask;
-        __m512i va = _mm512_loadu_si512((const void *)(a + i));
-        __m512i vb = _mm512_loadu_si512((const void *)(b + i));
-        _mm512_storeu_si512((void *)(a + i), _mm512_mask_mov_epi64(va, m, vb));
-        _mm512_storeu_si512((void *)(b + i), _mm512_mask_mov_epi64(vb, m, va));
+        CMP_FN(cswap_v512_u64)(a + i, b + i, m);
         v_idx = _mm512_add_epi64(v_idx, v_step);
     }
 #elif CMP_BACKEND == 2
@@ -626,12 +656,11 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_small_u64)(uint64_t *x, const ui
     CMP_POW2_SMALL_SCALAR(uint64_t, CMP_FN(cswap_u64), x, marks, size, z);
 }
 
-TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t *marks,
-                                                     long long size, uint64_t z) {
+TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64_leaf)(uint64_t *x, const uint8_t *marks,
+                                                          long long size, uint64_t z) {
 #if CMP_BACKEND == 3
     if (size < 8) return CMP_FN(cmp_pow2_small_u64)(x, marks, size, z);
-    uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 8LL);
+    uint32_t P_vec[256];
     const uint32_t ob = ttsort_optblocker_32;
     uint64_t running = z;
     for (long long c = 0; c < size; c += 8) {
@@ -644,7 +673,7 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
         uint64_t q7 = q6 + (uint64_t)ttsort_ct_norm_mark(marks[c + 6]);
         uint64_t q8 = q7 + (uint64_t)ttsort_ct_norm_mark(marks[c + 7]);
         running = q8;
-        if (use_cache) P_vec[c >> 3] = (uint32_t)running;
+        P_vec[c >> 3] = (uint32_t)running;
 
         __m512i v = _mm512_loadu_si512((const void *)(x + c));
 
@@ -674,7 +703,6 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
 #elif CMP_BACKEND == 2
     if (size < 4) return CMP_FN(cmp_pow2_small_u64)(x, marks, size, z);
     uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 4LL);
     uint64_t running = z;
     const __m256i v_bits = _mm256_setr_epi64x(1, 2, 4, 8);
     for (long long c = 0; c < size; c += 4) {
@@ -683,7 +711,7 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
         uint64_t q3 = q2 + (uint64_t)ttsort_ct_norm_mark(marks[c + 2]);
         uint64_t q4 = q3 + (uint64_t)ttsort_ct_norm_mark(marks[c + 3]);
         running = q4;
-        if (use_cache) P_vec[c >> 2] = (uint32_t)running;
+        P_vec[c >> 2] = (uint32_t)running;
 
         __m256i v = _mm256_loadu_si256((const __m256i *)(x + c));
 
@@ -712,13 +740,12 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
 #elif CMP_BACKEND == 4
     if (size < 2) return CMP_FN(cmp_pow2_small_u64)(x, marks, size, z);
     uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 2LL);
     uint64_t running = z;
     for (long long c = 0; c < size; c += 2) {
         uint64_t q1 = running + (uint64_t)ttsort_ct_norm_mark(marks[c + 0]);
         uint64_t q2 = q1 + (uint64_t)ttsort_ct_norm_mark(marks[c + 1]);
         running = q2;
-        if (use_cache) P_vec[c >> 1] = (uint32_t)running;
+        P_vec[c >> 1] = (uint32_t)running;
 
         uint64x2_t v = vld1q_u64(x + c);
         uint64_t sw0 = 1ULL ^ (q1 & 1ULL);
@@ -731,13 +758,12 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
 #elif CMP_BACKEND == 5
     if (size < 2) return CMP_FN(cmp_pow2_small_u64)(x, marks, size, z);
     uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 2LL);
     uint64_t running = z;
     for (long long c = 0; c < size; c += 2) {
         uint64_t q1 = running + (uint64_t)ttsort_ct_norm_mark(marks[c + 0]);
         uint64_t q2 = q1 + (uint64_t)ttsort_ct_norm_mark(marks[c + 1]);
         running = q2;
-        if (use_cache) P_vec[c >> 1] = (uint32_t)running;
+        P_vec[c >> 1] = (uint32_t)running;
 
         __m128i v = _mm_loadu_si128((const __m128i *)(x + c));
         uint64_t sw0 = 1ULL ^ (q1 & 1ULL);
@@ -753,13 +779,12 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
 #elif CMP_BACKEND == 6
     if (size < 2) return CMP_FN(cmp_pow2_small_u64)(x, marks, size, z);
     uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 2LL);
     uint64_t running = z;
     for (long long c = 0; c < size; c += 2) {
         uint64_t q1 = running + (uint64_t)ttsort_ct_norm_mark(marks[c + 0]);
         uint64_t q2 = q1 + (uint64_t)ttsort_ct_norm_mark(marks[c + 1]);
         running = q2;
-        if (use_cache) P_vec[c >> 1] = (uint32_t)running;
+        P_vec[c >> 1] = (uint32_t)running;
 
         v128_t v = wasm_v128_load(x + c);
         uint64_t sw0 = 1ULL ^ (q1 & 1ULL);
@@ -771,13 +796,12 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
     const int shift_l = 1;
 #else
     if (size <= 16) return CMP_FN(cmp_pow2_small_u64)(x, marks, size, z);
-    uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 16LL);
+    uint32_t P_vec[128];
     uint64_t running = z;
     for (long long c = 0; c < size; c += 16) {
         uint64_t m_c = CMP_FN(cmp_pow2_small_u64)(x + c, marks + c, 16, running);
         running += m_c;
-        if (use_cache) P_vec[c >> 4] = (uint32_t)running;
+        P_vec[c >> 4] = (uint32_t)running;
     }
     const int start_s = 4;
     const long long start_d = 16;
@@ -787,6 +811,28 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t 
     CMP_OUTER_STAGES(start_s, start_d, shift_l,
                      CMP_FN(cmp_outer_u64)(x + b, x + b + d, d, thr, flip));
     return running - z;
+}
+
+#if (CMP_BACKEND == 4) || (CMP_BACKEND == 5) || (CMP_BACKEND == 6)
+#define CMP_U64_LEAF_MAX 1024LL
+#else
+#define CMP_U64_LEAF_MAX 2048LL
+#endif
+
+/* Cache-oblivious recursive ORCompact for power-of-2 u64 blocks. */
+static uint64_t CMP_FN(cmp_pow2_u64)(uint64_t *x, const uint8_t *marks,
+                                     long long size, uint64_t z) {
+    if (size <= CMP_U64_LEAF_MAX) {
+        return CMP_FN(cmp_pow2_u64_leaf)(x, marks, size, z);
+    }
+    long long half = size >> 1;
+    uint64_t mL = CMP_FN(cmp_pow2_u64)(x, marks, half, z);
+    uint64_t pM = z + mL;
+    uint64_t mR = CMP_FN(cmp_pow2_u64)(x + half, marks + half, half, pM);
+    uint64_t thr = pM & (uint64_t)(half - 1);
+    uint32_t flip = (uint32_t)((pM >> ttsort_ctz64((uint64_t)half)) & 1ULL);
+    CMP_FN(cmp_outer_u64)(x, x + half, half, thr, flip);
+    return mL + mR;
 }
 
 long long CMP_FN(compact_u64)(uint64_t *x, const uint8_t *marks, long long n) {
@@ -849,10 +895,7 @@ CMP_AINLINE void CMP_FN(cswap_32b_ob)(uint8_t *a, uint8_t *b, uint64_t sw, uint6
 CMP_AINLINE void CMP_FN(cswap_64b_ob)(uint8_t *a, uint8_t *b, uint64_t sw, uint64_t ob) {
 #if CMP_BACKEND == 3
     __mmask8 m = (__mmask8)(((0ULL - sw) ^ ob) & 0xFFULL);
-    __m512i va = _mm512_loadu_si512((const void *)a);
-    __m512i vb = _mm512_loadu_si512((const void *)b);
-    _mm512_storeu_si512((void *)a, _mm512_mask_mov_epi64(va, m, vb));
-    _mm512_storeu_si512((void *)b, _mm512_mask_mov_epi64(vb, m, va));
+    CMP_FN(cswap_v512_u64)(a, b, m);
 #elif CMP_BACKEND == 2
     uint64_t mask = (0ULL - sw) ^ ob;
     __m256i m  = _mm256_set1_epi64x((int64_t)mask);
@@ -880,10 +923,7 @@ static void CMP_FN(cswap_generic_ob)(uint8_t *a, uint8_t *b, size_t elem_bytes, 
 #if CMP_BACKEND == 3
     __mmask8 m64 = (__mmask8)(mask64 & 0xFFULL);
     for (; off + 64u <= elem_bytes; off += 64u) {
-        __m512i va = _mm512_loadu_si512((const void *)(a + off));
-        __m512i vb = _mm512_loadu_si512((const void *)(b + off));
-        _mm512_storeu_si512((void *)(a + off), _mm512_mask_mov_epi64(va, m64, vb));
-        _mm512_storeu_si512((void *)(b + off), _mm512_mask_mov_epi64(vb, m64, va));
+        CMP_FN(cswap_v512_u64)(a + off, b + off, m64);
     }
 #endif
 #if (CMP_BACKEND == 2) || (CMP_BACKEND == 3)
@@ -950,26 +990,157 @@ static void CMP_FN(cswap_generic_ob)(uint8_t *a, uint8_t *b, size_t elem_bytes, 
     }
 }
 
+#if CMP_BACKEND == 2
+#define CMP_CSWAP32_AVX2_M(pa, pb, vm) do {                                       \
+    __m256i cmp_va = _mm256_loadu_si256((const __m256i *)(pa));                   \
+    __m256i cmp_vb = _mm256_loadu_si256((const __m256i *)(pb));                   \
+    __m256i cmp_d  = _mm256_and_si256(_mm256_xor_si256(cmp_va, cmp_vb), (vm));    \
+    CMP_NO_PBLEND(cmp_d);                                                         \
+    _mm256_storeu_si256((__m256i *)(pa), _mm256_xor_si256(cmp_va, cmp_d));        \
+    _mm256_storeu_si256((__m256i *)(pb), _mm256_xor_si256(cmp_vb, cmp_d));        \
+} while (0)
+#define CMP_CSWAP64_AVX2_M(pa, pb, vm) do {                                       \
+    CMP_CSWAP32_AVX2_M((pa), (pb), (vm));                                         \
+    CMP_CSWAP32_AVX2_M((pa) + 32, (pb) + 32, (vm));                               \
+} while (0)
+/* Signed 64-bit compare is exact because 0 <= idx, thr < len <= INT64_MAX. */
+#define CMP_OUTER_AVX2_4X(ELEM_B, SWAP_MACRO) do {                                \
+    __m256i cmp_idx  = _mm256_setr_epi64x(0, 1, 2, 3);                            \
+    __m256i cmp_step = _mm256_set1_epi64x(4);                                     \
+    __m256i cmp_thr  = _mm256_set1_epi64x((int64_t)thr);                          \
+    __m256i cmp_finv = _mm256_set1_epi64x((int64_t)((0ULL - (fl ^ 1ULL)) ^ ob));  \
+    for (; i + 4 <= len; i += 4) {                                                \
+        __m256i cmp_m4 = _mm256_xor_si256(_mm256_cmpgt_epi64(cmp_thr, cmp_idx), cmp_finv); \
+        cmp_idx = _mm256_add_epi64(cmp_idx, cmp_step);                            \
+        SWAP_MACRO(a + (size_t)(i + 0) * (ELEM_B), b + (size_t)(i + 0) * (ELEM_B), \
+                   _mm256_permute4x64_epi64(cmp_m4, 0x00));                       \
+        SWAP_MACRO(a + (size_t)(i + 1) * (ELEM_B), b + (size_t)(i + 1) * (ELEM_B), \
+                   _mm256_permute4x64_epi64(cmp_m4, 0x55));                       \
+        SWAP_MACRO(a + (size_t)(i + 2) * (ELEM_B), b + (size_t)(i + 2) * (ELEM_B), \
+                   _mm256_permute4x64_epi64(cmp_m4, 0xAA));                       \
+        SWAP_MACRO(a + (size_t)(i + 3) * (ELEM_B), b + (size_t)(i + 3) * (ELEM_B), \
+                   _mm256_permute4x64_epi64(cmp_m4, 0xFF));                       \
+    }                                                                             \
+} while (0)
+#elif CMP_BACKEND == 5
+CMP_AINLINE void CMP_FN(cswap_16b_v128)(uint8_t *pa, uint8_t *pb, __m128i m) {
+    __m128i va = _mm_loadu_si128((const __m128i *)pa);
+    __m128i vb = _mm_loadu_si128((const __m128i *)pb);
+    __m128i d  = _mm_and_si128(_mm_xor_si128(va, vb), m);
+    CMP_NO_PBLEND(d);
+    _mm_storeu_si128((__m128i *)pa, _mm_xor_si128(va, d));
+    _mm_storeu_si128((__m128i *)pb, _mm_xor_si128(vb, d));
+}
+#elif CMP_BACKEND == 4
+CMP_AINLINE void CMP_FN(cswap_16b_neon)(uint8_t *pa, uint8_t *pb, uint64x2_t m) {
+    uint64x2_t va = vreinterpretq_u64_u8(vld1q_u8(pa));
+    uint64x2_t vb = vreinterpretq_u64_u8(vld1q_u8(pb));
+    vst1q_u8(pa, vreinterpretq_u8_u64(vbslq_u64(m, vb, va)));
+    vst1q_u8(pb, vreinterpretq_u8_u64(vbslq_u64(m, va, vb)));
+}
+#endif
+
 TTSORT_NOINLINE static void CMP_FN(cmp_outer_bytes)(uint8_t *a, uint8_t *b, long long len,
                                     size_t elem_bytes, uint64_t thr, uint32_t flip) {
     uint64_t ob = ttsort_optblocker_64;
     uint64_t fl = (uint64_t)(flip & 1u);
     if (elem_bytes == 64u) {
-        for (long long i = 0; i < len; i++) {
+        long long i = 0;
+#if CMP_BACKEND == 3
+        __mmask8 fmask = (__mmask8)((0u - (flip & 1u)) ^ ttsort_optblocker_32);
+        __m512i v_idx  = _mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7);
+        __m512i v_step = _mm512_set1_epi64(8);
+        __m512i v_thr  = _mm512_set1_epi64((int64_t)thr);
+        uint32_t ob32  = ttsort_optblocker_32;
+        for (; i + 8 <= len; i += 8) {
+            uint32_t mm = (uint32_t)(_mm512_cmpge_epu64_mask(v_idx, v_thr) ^ fmask);
+            v_idx = _mm512_add_epi64(v_idx, v_step);
+            for (long long k = 0; k < 8; k++) {
+                __mmask8 m = (__mmask8)(((0u - ((mm >> k) & 1u)) ^ ob32) & 0xFFu);
+                CMP_FN(cswap_v512_u64)(a + (size_t)(i + k) * 64u, b + (size_t)(i + k) * 64u, m);
+            }
+        }
+#elif CMP_BACKEND == 2
+        CMP_OUTER_AVX2_4X(64u, CMP_CSWAP64_AVX2_M);
+#endif
+        for (; i < len; i++) {
             uint64_t sw = ttsort_ct_ge_u64((uint64_t)i, thr) ^ fl;
             CMP_FN(cswap_64b_ob)(a + (size_t)i * 64u, b + (size_t)i * 64u, sw, ob);
         }
         return;
     }
     if (elem_bytes == 32u) {
-        for (long long i = 0; i < len; i++) {
+        long long i = 0;
+#if CMP_BACKEND == 3
+        __mmask8 fmask = (__mmask8)((0u - (flip & 1u)) ^ ttsort_optblocker_32);
+        __m512i v_idx  = _mm512_setr_epi64(0, 0, 0, 0, 1, 1, 1, 1);
+        __m512i v_step = _mm512_set1_epi64(2);
+        __m512i v_thr  = _mm512_set1_epi64((int64_t)thr);
+        for (; i + 2 <= len; i += 2) {
+            __mmask8 m = _mm512_cmpge_epu64_mask(v_idx, v_thr) ^ fmask;
+            v_idx = _mm512_add_epi64(v_idx, v_step);
+            CMP_FN(cswap_v512_u64)(a + (size_t)i * 32u, b + (size_t)i * 32u, m);
+        }
+#elif CMP_BACKEND == 2
+        CMP_OUTER_AVX2_4X(32u, CMP_CSWAP32_AVX2_M);
+#endif
+        for (; i < len; i++) {
             uint64_t sw = ttsort_ct_ge_u64((uint64_t)i, thr) ^ fl;
             CMP_FN(cswap_32b_ob)(a + (size_t)i * 32u, b + (size_t)i * 32u, sw, ob);
         }
         return;
     }
     if (elem_bytes == 16u) {
-        for (long long i = 0; i < len; i++) {
+        long long i = 0;
+#if CMP_BACKEND == 3
+        __mmask8 fmask = (__mmask8)((0u - (flip & 1u)) ^ ttsort_optblocker_32);
+        __m512i v_idx  = _mm512_setr_epi64(0, 0, 1, 1, 2, 2, 3, 3);
+        __m512i v_step = _mm512_set1_epi64(4);
+        __m512i v_thr  = _mm512_set1_epi64((int64_t)thr);
+        for (; i + 4 <= len; i += 4) {
+            __mmask8 m = _mm512_cmpge_epu64_mask(v_idx, v_thr) ^ fmask;
+            v_idx = _mm512_add_epi64(v_idx, v_step);
+            CMP_FN(cswap_v512_u64)(a + (size_t)i * 16u, b + (size_t)i * 16u, m);
+        }
+#elif CMP_BACKEND == 2
+        __m256i v_idx  = _mm256_setr_epi64x(0, 0, 1, 1);
+        __m256i v_step = _mm256_set1_epi64x(2);
+        __m256i v_thr  = _mm256_set1_epi64x((int64_t)thr);
+        __m256i v_finv = _mm256_set1_epi64x((int64_t)((0ULL - (fl ^ 1ULL)) ^ ob));
+        for (; i + 2 <= len; i += 2) {
+            __m256i m = _mm256_xor_si256(_mm256_cmpgt_epi64(v_thr, v_idx), v_finv);
+            v_idx = _mm256_add_epi64(v_idx, v_step);
+            CMP_CSWAP32_AVX2_M(a + (size_t)i * 16u, b + (size_t)i * 16u, m);
+        }
+#elif CMP_BACKEND == 5
+        __m128i v_idx  = _mm_set_epi64x(1, 0);
+        __m128i v_step = _mm_set1_epi64x(2);
+        __m128i v_thr  = _mm_set1_epi64x((int64_t)thr);
+        __m128i v_finv = _mm_set1_epi64x((int64_t)((0ULL - (fl ^ 1ULL)) ^ ob));
+        for (; i + 2 <= len; i += 2) {
+            __m128i m2 = _mm_xor_si128(_mm_cmpgt_epi64(v_thr, v_idx), v_finv);
+            v_idx = _mm_add_epi64(v_idx, v_step);
+            CMP_FN(cswap_16b_v128)(a + (size_t)i * 16u, b + (size_t)i * 16u,
+                                   _mm_unpacklo_epi64(m2, m2));
+            CMP_FN(cswap_16b_v128)(a + (size_t)(i + 1) * 16u, b + (size_t)(i + 1) * 16u,
+                                   _mm_unpackhi_epi64(m2, m2));
+        }
+#elif CMP_BACKEND == 4
+        static const uint64_t ramp2[2] = {0ULL, 1ULL};
+        uint64x2_t v_idx  = vld1q_u64(ramp2);
+        uint64x2_t v_step = vdupq_n_u64(2ULL);
+        uint64x2_t v_thr  = vdupq_n_u64(thr);
+        uint64x2_t v_flip = vdupq_n_u64((0ULL - fl) ^ ob);
+        for (; i + 2 <= len; i += 2) {
+            uint64x2_t m2 = veorq_u64(vcgeq_u64(v_idx, v_thr), v_flip);
+            v_idx = vaddq_u64(v_idx, v_step);
+            CMP_FN(cswap_16b_neon)(a + (size_t)i * 16u, b + (size_t)i * 16u,
+                                   vdupq_laneq_u64(m2, 0));
+            CMP_FN(cswap_16b_neon)(a + (size_t)(i + 1) * 16u, b + (size_t)(i + 1) * 16u,
+                                   vdupq_laneq_u64(m2, 1));
+        }
+#endif
+        for (; i < len; i++) {
             uint64_t sw = ttsort_ct_ge_u64((uint64_t)i, thr) ^ fl;
             CMP_FN(cswap_16b_ob)(a + (size_t)i * 16u, b + (size_t)i * 16u, sw, ob);
         }
@@ -982,6 +1153,24 @@ TTSORT_NOINLINE static void CMP_FN(cmp_outer_bytes)(uint8_t *a, uint8_t *b, long
     }
 }
 
+#define CMP_POW2_SMALL_BYTES_LOOP(ELEM_B, CSWAP_EXPR) do {                        \
+    int cmp_s = 0;                                                                \
+    for (long long cmp_d = 1; cmp_d < size; cmp_d <<= 1, cmp_s++) {               \
+        long long cmp_step = cmp_d << 1;                                          \
+        for (long long cmp_b = 0; cmp_b < size; cmp_b += cmp_step) {              \
+            uint64_t cmp_pM = P[cmp_b + cmp_d];                                   \
+            uint64_t cmp_thr = cmp_pM & (uint64_t)(cmp_d - 1);                    \
+            uint64_t cmp_fl = (cmp_pM >> cmp_s) & 1ULL;                           \
+            uint8_t *cmp_pa = buf + (size_t)cmp_b * (ELEM_B);                     \
+            uint8_t *cmp_pb = buf + (size_t)(cmp_b + cmp_d) * (ELEM_B);           \
+            for (long long cmp_i = 0; cmp_i < cmp_d; cmp_i++) {                   \
+                uint64_t cmp_sw = ttsort_ct_ge_u64((uint64_t)cmp_i, cmp_thr) ^ cmp_fl; \
+                CSWAP_EXPR;                                                       \
+            }                                                                     \
+        }                                                                         \
+    }                                                                             \
+} while (0)
+
 TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_small_bytes)(uint8_t *buf, const uint8_t *marks,
                                              long long size, size_t elem_bytes, uint64_t z) {
     uint64_t P[17];
@@ -989,41 +1178,75 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_small_bytes)(uint8_t *buf, const
     for (long long i = 0; i < size; i++) {
         P[i + 1] = P[i] + (uint64_t)ttsort_ct_norm_mark(marks[i]);
     }
-    int s = 0;
-    for (long long d = 1; d < size; d <<= 1, s++) {
-        long long step = d << 1;
-        for (long long b = 0; b < size; b += step) {
-            uint64_t pM = P[b + d];
-            uint64_t thr = pM & (uint64_t)(d - 1);
-            uint32_t flip = (uint32_t)((pM >> s) & 1ULL);
-            CMP_FN(cmp_outer_bytes)(buf + (size_t)b * elem_bytes,
-                                    buf + (size_t)(b + d) * elem_bytes,
-                                    d, elem_bytes, thr, flip);
-        }
+    uint64_t ob = ttsort_optblocker_64;
+    if (elem_bytes == 64u) {
+        CMP_POW2_SMALL_BYTES_LOOP(64u,
+            CMP_FN(cswap_64b_ob)(cmp_pa + (size_t)cmp_i * 64u, cmp_pb + (size_t)cmp_i * 64u, cmp_sw, ob));
+    } else if (elem_bytes == 32u) {
+        CMP_POW2_SMALL_BYTES_LOOP(32u,
+            CMP_FN(cswap_32b_ob)(cmp_pa + (size_t)cmp_i * 32u, cmp_pb + (size_t)cmp_i * 32u, cmp_sw, ob));
+    } else if (elem_bytes == 16u) {
+        CMP_POW2_SMALL_BYTES_LOOP(16u,
+            CMP_FN(cswap_16b_ob)(cmp_pa + (size_t)cmp_i * 16u, cmp_pb + (size_t)cmp_i * 16u, cmp_sw, ob));
+    } else {
+        CMP_POW2_SMALL_BYTES_LOOP(elem_bytes,
+            CMP_FN(cswap_generic_ob)(cmp_pa + (size_t)cmp_i * elem_bytes,
+                                     cmp_pb + (size_t)cmp_i * elem_bytes,
+                                     elem_bytes, cmp_sw, ob));
     }
     uint64_t marked = P[size] - z;
     ttsort_secure_zero(P, sizeof P);
     return marked;
 }
 
-TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_bytes)(uint8_t *buf, const uint8_t *marks,
-                                                       long long size, size_t elem_bytes,
-                                                       uint64_t z) {
+/* L1-resident power-of-2 ORCompact leaf for bytes (size <= 512). */
+TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_bytes_leaf)(uint8_t *buf, const uint8_t *marks,
+                                                            long long size, size_t elem_bytes,
+                                                            uint64_t z) {
     if (size <= 16) return CMP_FN(cmp_pow2_small_bytes)(buf, marks, size, elem_bytes, z);
-    uint32_t P_vec[512];
-    const int use_cache = (size <= 512LL * 16LL);
+    uint32_t P_vec[32];
     uint64_t running = z;
     for (long long c = 0; c < size; c += 16) {
         uint64_t m_c = CMP_FN(cmp_pow2_small_bytes)(buf + (size_t)c * elem_bytes,
                                                     marks + c, 16, elem_bytes, running);
         running += m_c;
-        if (use_cache) P_vec[c >> 4] = (uint32_t)running;
+        P_vec[c >> 4] = (uint32_t)running;
     }
     CMP_OUTER_STAGES(4, 16, 4,
                      CMP_FN(cmp_outer_bytes)(buf + (size_t)b * elem_bytes,
                                              buf + (size_t)(b + d) * elem_bytes,
                                              d, elem_bytes, thr, flip));
     return running - z;
+}
+
+/* Cache-oblivious recursive ORCompact for power-of-2 byte-element blocks. */
+static uint64_t CMP_FN(cmp_pow2_bytes_rec)(uint8_t *buf, const uint8_t *marks,
+                                           long long size, size_t elem_bytes,
+                                           uint64_t z, long long leaf_max) {
+    if (size <= leaf_max) {
+        return CMP_FN(cmp_pow2_bytes_leaf)(buf, marks, size, elem_bytes, z);
+    }
+    long long half = size >> 1;
+    uint64_t mL = CMP_FN(cmp_pow2_bytes_rec)(buf, marks, half, elem_bytes, z, leaf_max);
+    uint64_t pM = z + mL;
+    uint64_t mR = CMP_FN(cmp_pow2_bytes_rec)(buf + (size_t)half * elem_bytes,
+                                             marks + half, half, elem_bytes, pM, leaf_max);
+    uint64_t thr = pM & (uint64_t)(half - 1);
+    uint32_t flip = (uint32_t)((pM >> ttsort_ctz64((uint64_t)half)) & 1ULL);
+    CMP_FN(cmp_outer_bytes)(buf, buf + (size_t)half * elem_bytes, half, elem_bytes, thr, flip);
+    return mL + mR;
+}
+
+static uint64_t CMP_FN(cmp_pow2_bytes)(uint8_t *buf, const uint8_t *marks,
+                                       long long size, size_t elem_bytes,
+                                       uint64_t z) {
+    long long leaf_max = 16;
+    if (elem_bytes <= 32u) leaf_max = 512;
+    else if (elem_bytes <= 64u) leaf_max = 256;
+    else if (elem_bytes <= 128u) leaf_max = 128;
+    else if (elem_bytes <= 256u) leaf_max = 64;
+    else if (elem_bytes <= 512u) leaf_max = 32;
+    return CMP_FN(cmp_pow2_bytes_rec)(buf, marks, size, elem_bytes, z, leaf_max);
 }
 
 long long CMP_FN(compact_bytes)(void *buf, const uint8_t *marks, long long n, size_t elem_bytes) {
@@ -1041,8 +1264,16 @@ long long CMP_FN(compact_bytes)(void *buf, const uint8_t *marks, long long n, si
 }
 
 #undef CMP_POW2_SMALL_SCALAR
+#undef CMP_POW2_SMALL_BYTES_LOOP
 #undef CMP_OUTER_STAGES
 #undef CMP_ASC_DECOMP
+#undef CMP_U32_LEAF_MAX
+#undef CMP_U64_LEAF_MAX
+#ifdef CMP_CSWAP32_AVX2_M
+#undef CMP_CSWAP32_AVX2_M
+#undef CMP_CSWAP64_AVX2_M
+#undef CMP_OUTER_AVX2_4X
+#endif
 #undef CMP_CAT2
 #undef CMP_CAT
 #undef CMP_FN

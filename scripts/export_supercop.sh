@@ -51,11 +51,11 @@ emit_impl_16() {
 #define S16_BACKEND 4
 #include \"ttsort_16.inc\"
 
-static int ttsort_sc_sve_is_pow2_vl(void) {
+static int ttsort_sc_sve_use_sve16(void) {
     uint64_t w = (uint64_t)svcntw();
-    return (w >= 4u) && ((w & (w - 1u)) == 0u);
+    return (w >= 8u) && (w <= 16u) && ((w & (w - 1u)) == 0u);
 }"
-        fb_call="if (ttsort_sc_sve_is_pow2_vl()) ttsort_sve_int16((int16_t *)array, n);
+        fb_call="if (ttsort_sc_sve_use_sve16()) ttsort_sve_int16((int16_t *)array, n);
     else ttsort_neon_int16((int16_t *)array, n);"
     elif [ "$backend" = "rvv" ]; then
         fb_ns="#define ttsort_portable_int16       CRYPTO_NAMESPACE(portable_int16)
@@ -124,6 +124,8 @@ emit_impl() {
     cp "$ROOT/src/ttsort_pub_sort.inc" "$dir/ttsort_pub_sort.inc"
     if [ "$backend" = "neon" ] || [ "$backend" = "sse42" ]; then
         cp "$ROOT/src/ttsort_vec128.inc" "$dir/ttsort_vec128.inc"
+    elif [ "$backend" = "avx2" ] || [ "$backend" = "avx512" ]; then
+        cp "$ROOT/src/ttsort_avx2_i64.inc" "$dir/ttsort_avx2_i64.inc"
     elif [ "$backend" = "sve" ] || [ "$backend" = "rvv" ]; then
         cp "$ROOT/src/ttsort_vla.inc" "$dir/ttsort_vla.inc"
         cp "$ROOT/src/ttsort_vla_core.inc" "$dir/ttsort_vla_core.inc"
@@ -149,10 +151,16 @@ emit_impl() {
 #define ttsort_neon_float64           CRYPTO_NAMESPACE(neon_float64)
 #define ttsort_neon_float64_down      CRYPTO_NAMESPACE(neon_float64_down)"
         extra_defs="#define ttsort_sve_is_pow2_vl CRYPTO_NAMESPACE(sve_is_pow2_vl)
+#define ttsort_sve_vl_words CRYPTO_NAMESPACE(sve_vl_words)
 ${neon_defs}"
         fb_decl="TTSORT_INTERNAL void ttsort_neon_${prim}(${ctype} *x, long long n);"
-        call_body="if (ttsort_sve_is_pow2_vl()) ${fn}((${ctype} *)array, n);
+        if [ "$bytes" = "4" ]; then
+            call_body="if (ttsort_sve_is_pow2_vl() && ttsort_sve_vl_words() >= 8) ${fn}((${ctype} *)array, n);
     else ttsort_neon_${prim}((${ctype} *)array, n);"
+        else
+            call_body="if (ttsort_sve_is_pow2_vl()) ${fn}((${ctype} *)array, n);
+    else ttsort_neon_${prim}((${ctype} *)array, n);"
+        fi
         cat > "$dir/neon_fallback.c" <<EOF
 /* NEON non-power-of-2 VL fallback companion TU for ttsort (${prim}/${impl}). */
 ${guard}
@@ -199,6 +207,30 @@ ${port_defs}
 #include "ttsort_portable.inc"
 EOF
     fi
+    if [ "$backend" = "avx2" ]; then
+        extra_defs="#define ttsort_avx2_amd_int64         CRYPTO_NAMESPACE(avx2_amd_int64)
+#define ttsort_avx2_amd_int64_down    CRYPTO_NAMESPACE(avx2_amd_int64_down)
+#define ttsort_avx2_amd_uint64        CRYPTO_NAMESPACE(avx2_amd_uint64)
+#define ttsort_avx2_amd_uint64_down   CRYPTO_NAMESPACE(avx2_amd_uint64_down)
+#define ttsort_avx2_amd_float64       CRYPTO_NAMESPACE(avx2_amd_float64)
+#define ttsort_avx2_amd_float64_down  CRYPTO_NAMESPACE(avx2_amd_float64_down)"
+        if [ "$bytes" = "8" ]; then
+            fb_decl="static int ttsort_sc_is_amd(void) {
+    static int cached = -1;
+    int v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (v < 0) {
+        unsigned int a = 0, b = 0, c = 0, d = 0;
+        __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(0), \"c\"(0));
+        (void)a;
+        v = (((b ^ 0x68747541u) | (d ^ 0x69746e65u) | (c ^ 0x444d4163u)) == 0u);
+        __atomic_store_n(&cached, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}"
+            call_body="if (ttsort_sc_is_amd()) ttsort_avx2_amd_${prim}((${ctype} *)array, n);
+    else ${fn}((${ctype} *)array, n);"
+        fi
+    fi
     if [ "$backend" = "avx512" ] && { [ "$prim" = "int32" ] || [ "$prim" = "uint32" ]; }; then
         cp "$ROOT/src/ttsort_avx2.c" "$dir/ttsort_avx2.inc"
         extra_defs="#define TTSORT_ENABLE_AVX2 1
@@ -213,7 +245,13 @@ EOF
 #define ttsort_avx2_uint64            CRYPTO_NAMESPACE(avx2_uint64)
 #define ttsort_avx2_uint64_down       CRYPTO_NAMESPACE(avx2_uint64_down)
 #define ttsort_avx2_float64           CRYPTO_NAMESPACE(avx2_float64)
-#define ttsort_avx2_float64_down      CRYPTO_NAMESPACE(avx2_float64_down)"
+#define ttsort_avx2_float64_down      CRYPTO_NAMESPACE(avx2_float64_down)
+#define ttsort_avx2_amd_int64         CRYPTO_NAMESPACE(avx2_amd_int64)
+#define ttsort_avx2_amd_int64_down    CRYPTO_NAMESPACE(avx2_amd_int64_down)
+#define ttsort_avx2_amd_uint64        CRYPTO_NAMESPACE(avx2_amd_uint64)
+#define ttsort_avx2_amd_uint64_down   CRYPTO_NAMESPACE(avx2_amd_uint64_down)
+#define ttsort_avx2_amd_float64       CRYPTO_NAMESPACE(avx2_amd_float64)
+#define ttsort_avx2_amd_float64_down  CRYPTO_NAMESPACE(avx2_amd_float64_down)"
 
         cat > "$dir/avx2_small.c" <<EOF
 /* AVX2 small-N companion TU for ttsort (${prim}/${impl}). */

@@ -252,6 +252,17 @@ def install_irop_patches() -> None:
         a = args[0]
         return claripy.BVV(a.args[0] & 0xFFFFFFFF, 64) if a.op == "BVV" else claripy.BV("ZeroExt", (32, a))
 
+    def _is_blend_or(a) -> bool:
+        if a.op != "__or__" or len(a.args) != 2:
+            return False
+        a0, a1 = a.args
+        return (
+            a0.op == "__and__" and a1.op == "__and__"
+            and len(a0.args) == 2 and len(a1.args) == 2
+            and all(c.op != "BVV" for c in a0.args)
+            and all(c.op != "BVV" for c in a1.args)
+        )
+
     def fast_64to32(args):
         a = args[0]
         if a.op == "BVV":
@@ -265,7 +276,7 @@ def install_irop_patches() -> None:
             if t.op in ("ZeroExt", "SignExt") and f.op in ("ZeroExt", "SignExt"):
                 if t.args[1].size() == 32 and f.args[1].size() == 32:
                     return claripy.If(c, t.args[1], f.args[1])
-        if a.op in ("__xor__", "__and__"):
+        if a.op in ("__xor__", "__and__") or _is_blend_or(a):
             return claripy.BV("Extract", (31, 0, a))
         return orig_64to32(args)
 
@@ -275,7 +286,7 @@ def install_irop_patches() -> None:
             return claripy.BVV((a.args[0] >> 32) & 0xFFFFFFFF, 32)
         if a.op == "Concat" and a.args[0].size() == 32:
             return a.args[0]
-        if a.op in ("__xor__", "__and__"):
+        if a.op in ("__xor__", "__and__") or _is_blend_or(a):
             return claripy.BV("Extract", (63, 32, a))
         return orig_64hi32(args)
 
@@ -495,6 +506,7 @@ def check_rules_z3() -> None:
         ]
         if bits in (32, 64):
             sgt_m = z3.If(a > b, all_ones, zero)
+            sgt_sar = sgt_m >> (bits - 1)
             fa = a ^ z3.LShR(a >> (bits - 1), 1)
             fb = b ^ z3.LShR(b >> (bits - 1), 1)
             sa, sb = z3.Extract(bits - 1, bits - 1, a), z3.Extract(bits - 1, bits - 1, b)
@@ -508,6 +520,11 @@ def check_rules_z3() -> None:
                 (f"xor_nmask_min_{bits}", b ^ ((a ^ b) & ~sgt_m), mn),
                 (f"xor_nmask_max_comm_{bits}", a ^ ((b ^ a) & ~sgt_m), mx),
                 (f"xor_nmask_min_comm_{bits}", b ^ ((b ^ a) & ~sgt_m), mn),
+                (f"sgt_mask_sar_{bits}", sgt_sar, sgt_m),
+                (f"blend_or_min_{bits}", (b & sgt_sar) | (a & ~sgt_sar), mn),
+                (f"blend_or_max_{bits}", (a & sgt_sar) | (b & ~sgt_sar), mx),
+                (f"blend_or_min_comm_{bits}", (a & ~sgt_sar) | (b & sgt_sar), mn),
+                (f"blend_or_max_comm_{bits}", (b & ~sgt_sar) | (a & sgt_sar), mx),
                 (f"ult_min_{bits}", z3.If(z3.ULT(a, b), a, b), z3.If(z3.ULE(a, b), a, b)),
                 (f"ugt_max_{bits}", z3.If(z3.UGT(a, b), a, b), z3.If(z3.UGE(a, b), a, b)),
                 (f"ugt_swap_min_{bits}", z3.If(z3.UGT(a, b), b, a), z3.If(z3.ULT(a, b), a, b)),
@@ -1092,6 +1109,11 @@ def unroll_and_extract(
     def parse_sgt_mask(node):
         neg = node.op == "__invert__"
         inner = node.args[0] if neg else node
+        if (
+            inner.op == "__rshift__" and len(inner.args) == 2
+            and inner.args[1].op == "BVV" and inner.args[1].args[0] == bits - 1
+        ):
+            inner = inner.args[0]
         if inner.op == "If":
             cond, t, f = inner.args
             if (
@@ -1337,6 +1359,29 @@ def unroll_and_extract(
                 if dropped and rem_terms:
                     inner_n = rem_terms[0] if len(rem_terms) == 1 else claripy.BV("__xor__", tuple(rem_terms))
                     return ("not", inner_n)
+
+        if node.op == "__or__" and len(node.args) == 2 and domain != "uint_native":
+            a0, a1 = node.args
+            if a0.op == "__and__" and a1.op == "__and__" and len(a0.args) == 2 and len(a1.args) == 2:
+                for p0, m0 in (a0.args, (a0.args[1], a0.args[0])):
+                    mm0 = parse_sgt_mask(m0)
+                    if mm0 is None:
+                        continue
+                    ma0, mb0, neg0 = mm0
+                    ba, bb = xor_bag(ma0), xor_bag(mb0)
+                    for p1, m1 in (a1.args, (a1.args[1], a1.args[0])):
+                        mm1 = parse_sgt_mask(m1)
+                        if mm1 is None or mm1[2] == neg0:
+                            continue
+                        ma1, mb1, _ = mm1
+                        if xor_bag(ma1) != ba or xor_bag(mb1) != bb:
+                            continue
+                        t_val, f_val = (p1, p0) if neg0 else (p0, p1)
+                        bt, bf = xor_bag(t_val), xor_bag(f_val)
+                        if bf == ba and bt == bb:
+                            return ("min", ma0, mb0)
+                        if bf == bb and bt == ba:
+                            return ("max", ma0, mb0)
 
         raise AssertionError(
             f"{sym_name} N={n} ({domain}): unrecognized AST node op={node.op} n_args={len(node.args)}"

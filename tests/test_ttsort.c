@@ -6,6 +6,18 @@
 #ifndef TTSORT_SHARED
 #include "ttsort_internal.h"
 #endif
+#if defined(__aarch64__) && defined(__linux__) && defined(TTSORT_ENABLE_SVE)
+#include <sys/prctl.h>
+#ifndef PR_SVE_SET_VL
+#define PR_SVE_SET_VL 50
+#endif
+#ifndef PR_SVE_GET_VL
+#define PR_SVE_GET_VL 51
+#endif
+#ifndef PR_SVE_VL_LEN_MASK
+#define PR_SVE_VL_LEN_MASK 0xffff
+#endif
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -1719,6 +1731,75 @@ static void check_large_thresholds(void) {
 
 static void check_all_backends_direct(void) {
     CHECK_BACKEND_SUITE(portable);
+    /* Exercise cache-oblivious recursive ORCompact levels on portable + all elem_bytes buckets
+     * with exact content & stability verification. */
+    {
+        uint32_t *pu32 = (uint32_t *)malloc(8192u * sizeof *pu32);
+        uint32_t *eu32 = (uint32_t *)malloc(8192u * sizeof *eu32);
+        uint64_t *pu64 = (uint64_t *)malloc(4096u * sizeof *pu64);
+        uint64_t *eu64 = (uint64_t *)malloc(4096u * sizeof *eu64);
+        uint8_t  *pmk  = (uint8_t *)malloc(8192u);
+        if (!pu32 || !eu32 || !pu64 || !eu64 || !pmk) fail("portable compact oom", 8192);
+        long long m32 = 0, m64 = 0;
+        for (long long i = 0; i < 8192; i++) {
+            pmk[i] = (uint8_t)((i * 37 + 1) & 1);
+            pu32[i] = (uint32_t)(i * 2654435761u + 17u);
+            if (pmk[i]) eu32[m32++] = pu32[i];
+            if (i < 4096) {
+                pu64[i] = (uint64_t)i * 0x9E3779B97F4A7C15ULL + 3ULL;
+                if (pmk[i]) eu64[m64++] = pu64[i];
+            }
+        }
+        if (ttsort_portable_compact_u32(pu32, pmk, 8192) != m32 ||
+            memcmp(pu32, eu32, (size_t)m32 * sizeof *pu32) != 0) {
+            fail("portable compact_u32 8K exact", 8192);
+        }
+        if (ttsort_portable_compact_u64(pu64, pmk, 4096) != m64 ||
+            memcmp(pu64, eu64, (size_t)m64 * sizeof *pu64) != 0) {
+            fail("portable compact_u64 4K exact", 4096);
+        }
+        const size_t ebs[] = { 16u, 32u, 64u, 128u, 256u, 512u, 600u };
+        for (size_t ei = 0; ei < sizeof(ebs) / sizeof(ebs[0]); ei++) {
+            long long cn = (ebs[ei] <= 32u) ? 1024 : (ebs[ei] <= 64u ? 512 : 256);
+            check_compact_exact_bytes(ttsort_portable_compact_bytes, cn, ebs[ei], 0u, pmk,
+                                      "portable compact_bytes rec exact");
+        }
+        free(pu32); free(eu32); free(pu64); free(eu64); free(pmk);
+    }
+#if defined(__aarch64__) && defined(__linux__) && defined(TTSORT_ENABLE_SVE)
+    /* Same-process per-thread SVE VL transition test (128b <-> 256b <-> non-pow2 384b). */
+    {
+        int orig_vl = prctl(PR_SVE_GET_VL, 0, 0, 0, 0);
+        if (orig_vl > 0) {
+            const int vls[] = { 16, 32, 48, 16 };
+            for (size_t vi = 0; vi < sizeof(vls) / sizeof(vls[0]); vi++) {
+                int set = prctl(PR_SVE_SET_VL, vls[vi], 0, 0, 0);
+                if (set < 0) continue;
+                int cur = set & PR_SVE_VL_LEN_MASK;
+                int is_pow2 = (cur >= 16) && ((cur & (cur - 1)) == 0);
+                const char *bn = ttsort_backend_name();
+                if (!is_pow2 && strcmp(bn, "sve") == 0) fail("sve non-pow2 VL leaked sve", cur);
+                int32_t s32[130];
+                int64_t s64[130], top64[8];
+                for (int i = 0; i < 130; i++) {
+                    s32[i] = (int32_t)(130 - i * 3);
+                    s64[i] = (int64_t)(130 - i * 5);
+                }
+                ttsort_int32(s32, 130);
+                ttsort_int64(s64, 130);
+                ttsort_int64_topk(s64, 130, 8, top64);
+                int64_t med64 = ttsort_int64_select(s64, 130, 64);
+                for (int i = 1; i < 130; i++) {
+                    if (s32[i - 1] > s32[i] || s64[i - 1] > s64[i]) fail("sve VL transition sort", cur);
+                }
+                if (med64 != s64[64] || memcmp(top64, s64, sizeof top64) != 0) {
+                    fail("sve VL transition topk/select", cur);
+                }
+            }
+            (void)prctl(PR_SVE_SET_VL, orig_vl & PR_SVE_VL_LEN_MASK, 0, 0, 0);
+        }
+    }
+#endif
 #if defined(TTSORT_ENABLE_AVX2) && defined(TTSORT_ENABLE_AVX512)
     if (strcmp(ttsort_backend_name(), "avx512") == 0) {
         CHECK_BACKEND_SUITE(avx2);
@@ -1743,6 +1824,44 @@ static void check_all_backends_direct(void) {
         if (!(lt32 <= sel_k && sel_k < lt32 + eq32)) fail("avx2 direct select32_4b", sel_n);
         if (!(lt64 <= sel_k && sel_k < lt64 + eq64)) fail("avx2 direct select64_4b", sel_n);
         free(a32); free(a64);
+    }
+#endif
+#ifdef TTSORT_ENABLE_AVX2
+    if (strcmp(ttsort_backend_name(), "avx2") == 0 || strcmp(ttsort_backend_name(), "avx512") == 0) {
+        /* Exercise both Intel (XOR) and AMD (vblendvpd) AVX2 int64 engines on every AVX2 host. */
+        const long long ns[] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65,
+                                 96, 100, 128, 135, 192, 200, 256, 260, 263, 300, 512, 761, 775,
+                                 1024, 2048, 4096, 8192, 16384 };
+        for (size_t si = 0; si < sizeof(ns) / sizeof(ns[0]); si++) {
+            long long n = ns[si];
+            size_t cnt = (size_t)(n > 0 ? n : 1);
+            int64_t *a = (int64_t *)malloc(cnt * sizeof *a);
+            int64_t *b = (int64_t *)malloc(cnt * sizeof *b);
+            uint64_t *ua = (uint64_t *)malloc(cnt * sizeof *ua);
+            uint64_t *ub = (uint64_t *)malloc(cnt * sizeof *ub);
+            double *fa = (double *)malloc(cnt * sizeof *fa);
+            double *fb = (double *)malloc(cnt * sizeof *fb);
+            if (!a || !b || !ua || !ub || !fa || !fb) fail("avx2 i64 pair oom", n);
+            for (long long i = 0; i < n; i++) {
+                uint64_t r = xorshift64();
+                a[i] = b[i] = (int64_t)r;
+                ua[i] = ub[i] = r;
+                fa[i] = fb[i] = (double)(int64_t)r * 1e-6;
+            }
+            ttsort_avx2_int64(a, n); ttsort_avx2_amd_int64(b, n);
+            if (n > 0 && memcmp(a, b, (size_t)n * sizeof *a) != 0) fail("avx2 vs amd int64", n);
+            ttsort_avx2_int64_down(a, n); ttsort_avx2_amd_int64_down(b, n);
+            if (n > 0 && memcmp(a, b, (size_t)n * sizeof *a) != 0) fail("avx2 vs amd int64_down", n);
+            ttsort_avx2_uint64(ua, n); ttsort_avx2_amd_uint64(ub, n);
+            if (n > 0 && memcmp(ua, ub, (size_t)n * sizeof *ua) != 0) fail("avx2 vs amd uint64", n);
+            ttsort_avx2_uint64_down(ua, n); ttsort_avx2_amd_uint64_down(ub, n);
+            if (n > 0 && memcmp(ua, ub, (size_t)n * sizeof *ua) != 0) fail("avx2 vs amd uint64_down", n);
+            ttsort_avx2_float64(fa, n); ttsort_avx2_amd_float64(fb, n);
+            if (n > 0 && memcmp(fa, fb, (size_t)n * sizeof *fa) != 0) fail("avx2 vs amd float64", n);
+            ttsort_avx2_float64_down(fa, n); ttsort_avx2_amd_float64_down(fb, n);
+            if (n > 0 && memcmp(fa, fb, (size_t)n * sizeof *fa) != 0) fail("avx2 vs amd float64_down", n);
+            free(a); free(b); free(ua); free(ub); free(fa); free(fb);
+        }
     }
 #endif
 }

@@ -92,7 +92,7 @@ static void check_perm_f64(const double *keys, const double *sorted,
 static void check_oom_suite(void) {
     const int is_avx2 = strcmp(ttsort_backend_name(), "avx2") == 0;
 
-    /* 1. Large int64 sort (AVX2 hits tt64_vpm_leaf_l2 malloc -> bitonic fallback; AVX-512 is in-place). */
+    /* 1. Large int64 sort (AVX2/AVX-512 are in-place with L1 VPM; SSE4.2/NEON fall back on OOM). */
     {
         const long long n = 8192;
         int64_t *a = (int64_t *)xmalloc((size_t)n * sizeof *a, "setup sort64");
@@ -105,7 +105,7 @@ static void check_oom_suite(void) {
         ttsort_int64(a, n);
         oom_active = 0;
         if (memcmp(a, ref, (size_t)n * sizeof *a) != 0) fail("int64 sort OOM mismatch");
-        if (is_avx2) expect_oom(before, "int64 sort did not hit malloc OOM");
+        if (is_avx2 && oom_hits != before) fail("int64 sort unexpectedly called malloc");
 
         before = oom_hits;
         oom_active = 1;
@@ -113,18 +113,52 @@ static void check_oom_suite(void) {
         oom_active = 0;
         for (long long i = 0; i < n; i++)
             if (a[i] != ref[n - 1 - i]) fail("int64_down OOM mismatch");
-        if (is_avx2) expect_oom(before, "int64_down did not hit malloc OOM");
-#if defined(TTSORT_ENABLE_AVX2) && defined(TTSORT_ENABLE_AVX512)
-        if (strcmp(ttsort_backend_name(), "avx512") == 0) {
+        if (is_avx2 && oom_hits != before) fail("int64_down unexpectedly called malloc");
+#ifdef TTSORT_ENABLE_AVX2
+        if (is_avx2 || strcmp(ttsort_backend_name(), "avx512") == 0) {
             for (long long i = 0; i < n; i++) a[i] = ref[n - 1 - i];
             before = oom_hits;
             oom_active = 1;
             ttsort_avx2_int64(a, n);
             oom_active = 0;
             if (memcmp(a, ref, (size_t)n * sizeof *a) != 0) fail("avx2 direct int64 OOM mismatch");
-            expect_oom(before, "avx2 direct int64 did not hit malloc OOM");
+            if (oom_hits != before) fail("avx2 direct int64 unexpectedly called malloc");
+
+            for (long long i = 0; i < n; i++) a[i] = ref[n - 1 - i];
+            before = oom_hits;
+            oom_active = 1;
+            ttsort_avx2_amd_int64(a, n);
+            oom_active = 0;
+            if (memcmp(a, ref, (size_t)n * sizeof *a) != 0) fail("avx2_amd direct int64 OOM mismatch");
+            if (oom_hits != before) fail("avx2_amd direct int64 unexpectedly called malloc");
+
+            before = oom_hits;
+            oom_active = 1;
+            ttsort_avx2_amd_int64_down(a, n);
+            oom_active = 0;
+            for (long long i = 0; i < n; i++)
+                if (a[i] != ref[n - 1 - i]) fail("avx2_amd direct int64_down OOM mismatch");
+            if (oom_hits != before) fail("avx2_amd direct int64_down unexpectedly called malloc");
         }
 #endif
+        free(a);
+        free(ref);
+    }
+
+    /* 1b. Large int32 sort (AVX-512 hits tt512_32_vpm_leaf_l2 malloc -> in-place permute fallback). */
+    {
+        const long long n = 16384;
+        int32_t *a = (int32_t *)xmalloc((size_t)n * sizeof *a, "setup sort32");
+        int32_t *ref = (int32_t *)xmalloc((size_t)n * sizeof *ref, "setup sort32");
+        for (long long i = 0; i < n; i++) a[i] = ref[i] = (int32_t)next_u64();
+        ttsort_int32(ref, n);
+
+        long long before = oom_hits;
+        oom_active = 1;
+        ttsort_int32(a, n);
+        oom_active = 0;
+        if (memcmp(a, ref, (size_t)n * sizeof *a) != 0) fail("int32 sort OOM mismatch");
+        if (strcmp(ttsort_backend_name(), "avx512") == 0) expect_oom(before, "avx512 int32 sort did not hit malloc OOM");
         free(a);
         free(ref);
     }

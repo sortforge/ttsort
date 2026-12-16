@@ -913,6 +913,19 @@ static void PFX##_vmerge_transpose_out(TY *tmp, TY *out, long long M, \
             PFX##_vmerge16_transpose_out(tmp + 256 * i, out, M_tot, rb + 16 * i, down); \
         return; \
     } \
+    if (M >= 1024) { \
+        long long Q = M >> 2, q = Q * 16; \
+        for (long long i = 0; i < q; i += 16) { \
+            __m512i a0 = LOAD512(tmp + i),         a1 = LOAD512(tmp + q + i); \
+            __m512i a2 = LOAD512(tmp + 2 * q + i), a3 = LOAD512(tmp + 3 * q + i); \
+            MM(a0, a2); MM(a1, a3); MM(a0, a1); MM(a2, a3); \
+            STORE512(tmp + i, a0);         STORE512(tmp + q + i, a1); \
+            STORE512(tmp + 2 * q + i, a2); STORE512(tmp + 3 * q + i, a3); \
+        } \
+        for (int i = 0; i < 4; i++) \
+            PFX##_vmerge_transpose_out(tmp + q * i, out, Q, M_tot, rb + Q * i, down); \
+        return; \
+    } \
     long long P = M >> 3, p = P * 16; \
     for (long long i = 0; i < p; i += 16) { \
         __m512i x0 = LOAD512(tmp + i),         x1 = LOAD512(tmp + p + i); \
@@ -1105,7 +1118,7 @@ TTSORT_NOINLINE static void PFX##_vpm_finish(TY *x, TY *tmp, long long M, int do
             PFX##_vmerge_transpose_ip(x, H, down); \
             PFX##_vmerge_transpose_ip(x + h, H, down); \
         } \
-    } else if (M == 128 || (!tmp && M == 2048)) { \
+    } else if (M == 128 || M == 2048) { \
         long long P = M >> 3, p = P * 16; \
         PFX##_r_3st8(x, x, M, 1); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
         PFX##_r_3st8(x, x, M, 2); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
@@ -1149,6 +1162,14 @@ TTSORT_NOINLINE static void tt512_32_vpm_leaf_l1(int32_t *x, long long n, int do
     TTSORT_ALIGN64 int32_t tmp[8192];
     tt512_32_vpm_finish(x, tmp, n >> 4, down);
     ttsort_secure_zero(tmp, (size_t)n * sizeof *tmp);
+}
+#endif
+#ifndef TTSORT_NO_MALLOC
+TTSORT_NOINLINE static void tt512_32_vpm_leaf_l2(int32_t *x, long long n, int down) {
+    int32_t *tmp = (int32_t *)ttsort_alloc(n, sizeof(int32_t));
+    if (!tmp) { tt512_32_vpm_finish(x, NULL, n >> 4, down); return; }
+    tt512_32_vpm_finish(x, tmp, n >> 4, down);
+    ttsort_free_zero(tmp, (size_t)n * sizeof(int32_t));
 }
 #endif
 
@@ -1258,7 +1279,11 @@ TTSORT_NOINLINE static void tt512_32_sort_pow2(int32_t *x, long long n, int down
 #if TTSORT_MAX_STACK_BYTES >= 32768
     if (n <= 8192) { tt512_32_vpm_leaf_l1(x, n, down); return; }
 #endif
+#ifndef TTSORT_NO_MALLOC
+    if (n <= 262144) { tt512_32_vpm_leaf_l2(x, n, down); return; }
+#else
     if (n <= 262144) { tt512_32_vpm_finish(x, NULL, n >> 4, down); return; }
+#endif
     long long h = n >> 1;
     tt512_32_sort_pow2(x, h, !down);
     tt512_32_sort_pow2(x + h, h, down);
@@ -2085,7 +2110,7 @@ TTSORT_NOINLINE static void PFX##_vpm_finish(TY *x, TY *tmp, long long M, int do
             PFX##_vmerge_transpose_ip(x, H, down); \
             PFX##_vmerge_transpose_ip(x + h, H, down); \
         } \
-    } else if (M == 128 || (!tmp && M == 2048)) { \
+    } else if (M == 128 || M == 2048) { \
         long long P = M >> 3, p = P * 8; \
         PFX##_r_3st8(x, x, M, 1); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
         PFX##_r_3st8(x, x, M, 2); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \

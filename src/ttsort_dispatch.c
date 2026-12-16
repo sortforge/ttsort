@@ -93,24 +93,24 @@ struct ttsort_vtable {
     void (*argsort_f64)(const double *, long long, uint64_t *, int, void *, size_t);
 };
 
-#define MAKE_VTABLE(NAME, CORE, S16, S128, CMP, SEL, KV, PK32) { \
+#define MAKE_VTABLE(NAME, CORE32, SORT64, TOPK64, S16, S128, CMP, SEL, KV, PK32) { \
     NAME, \
     ttsort_##S16##_int16, ttsort_##S16##_int16_down, \
     ttsort_##S16##_uint16, ttsort_##S16##_uint16_down, \
-    ttsort_##CORE##_int32, ttsort_##CORE##_int32_down, \
-    ttsort_##CORE##_uint32, ttsort_##CORE##_uint32_down, \
-    ttsort_##CORE##_float32, ttsort_##CORE##_float32_down, \
-    ttsort_##CORE##_int64, ttsort_##CORE##_int64_down, \
-    ttsort_##CORE##_uint64, ttsort_##CORE##_uint64_down, \
-    ttsort_##CORE##_float64, ttsort_##CORE##_float64_down, \
+    ttsort_##CORE32##_int32, ttsort_##CORE32##_int32_down, \
+    ttsort_##CORE32##_uint32, ttsort_##CORE32##_uint32_down, \
+    ttsort_##CORE32##_float32, ttsort_##CORE32##_float32_down, \
+    ttsort_##SORT64##_int64, ttsort_##SORT64##_int64_down, \
+    ttsort_##SORT64##_uint64, ttsort_##SORT64##_uint64_down, \
+    ttsort_##SORT64##_float64, ttsort_##SORT64##_float64_down, \
     ttsort_##S128##_uint128, ttsort_##S128##_uint128_down, \
     ttsort_##S128##_int128, ttsort_##S128##_int128_down, \
-    ttsort_##CORE##_int32_topk, ttsort_##CORE##_int32_topk_largest, \
-    ttsort_##CORE##_uint32_topk, ttsort_##CORE##_uint32_topk_largest, \
-    ttsort_##CORE##_float32_topk, ttsort_##CORE##_float32_topk_largest, \
-    ttsort_##CORE##_int64_topk, ttsort_##CORE##_int64_topk_largest, \
-    ttsort_##CORE##_uint64_topk, ttsort_##CORE##_uint64_topk_largest, \
-    ttsort_##CORE##_float64_topk, ttsort_##CORE##_float64_topk_largest, \
+    ttsort_##CORE32##_int32_topk, ttsort_##CORE32##_int32_topk_largest, \
+    ttsort_##CORE32##_uint32_topk, ttsort_##CORE32##_uint32_topk_largest, \
+    ttsort_##CORE32##_float32_topk, ttsort_##CORE32##_float32_topk_largest, \
+    ttsort_##TOPK64##_int64_topk, ttsort_##TOPK64##_int64_topk_largest, \
+    ttsort_##TOPK64##_uint64_topk, ttsort_##TOPK64##_uint64_topk_largest, \
+    ttsort_##TOPK64##_float64_topk, ttsort_##TOPK64##_float64_topk_largest, \
     ttsort_##CMP##_compact_u32, ttsort_##CMP##_compact_u64, ttsort_##CMP##_compact_bytes, \
     ttsort_##SEL##_int16_select, ttsort_##SEL##_uint16_select, \
     ttsort_##SEL##_int32_select, ttsort_##SEL##_uint32_select, ttsort_##SEL##_float32_select, \
@@ -131,7 +131,7 @@ struct ttsort_vtable {
     ttsort_##KV##_argsort_i64, ttsort_##KV##_argsort_u64, ttsort_##KV##_argsort_f64 \
 }
 
-#define MAKE_VTABLE_FULL(NAME, B) MAKE_VTABLE(NAME, B, B, B, B, B, B, B)
+#define MAKE_VTABLE_FULL(NAME, B) MAKE_VTABLE(NAME, B, B, B, B, B, B, B, B, B)
 
 static const struct ttsort_vtable vt_portable = MAKE_VTABLE_FULL("portable", portable);
 #ifdef TTSORT_ENABLE_SSE42
@@ -139,6 +139,8 @@ static const struct ttsort_vtable vt_sse42 = MAKE_VTABLE_FULL("sse42", sse42);
 #endif
 #ifdef TTSORT_ENABLE_AVX2
 static const struct ttsort_vtable vt_avx2 = MAKE_VTABLE_FULL("avx2", avx2);
+static const struct ttsort_vtable vt_avx2_amd = MAKE_VTABLE("avx2", avx2, avx2_amd, avx2, avx2, avx2, avx2, avx2, avx2, avx2);
+static const struct ttsort_vtable *const ttsort_avx2_vt[2] = { &vt_avx2, &vt_avx2_amd };
 #endif
 #ifdef TTSORT_ENABLE_AVX512
 static const struct ttsort_vtable vt_avx512 = MAKE_VTABLE_FULL("avx512", avx512);
@@ -148,13 +150,15 @@ static const struct ttsort_vtable vt_neon = MAKE_VTABLE_FULL("neon", neon);
 #endif
 #ifdef TTSORT_ENABLE_SVE
 #ifdef TTSORT_ENABLE_NEON
-static const struct ttsort_vtable vt_sve = MAKE_VTABLE("sve", sve, sve, neon, neon, sve, neon, sve);
+/* 256/512-bit SVE uses full SVE; 128-bit SVE (svcntw()==4) pairs NEON 16/32-bit with SVE 64-bit/select. */
+static const struct ttsort_vtable vt_sve    = MAKE_VTABLE("sve", sve,  sve, sve, sve,  neon, neon, sve, neon, sve);
+static const struct ttsort_vtable vt_sve128 = MAKE_VTABLE("sve", neon, sve, sve, neon, neon, neon, sve, neon, neon);
 #else
-static const struct ttsort_vtable vt_sve = MAKE_VTABLE("sve", sve, sve, portable, portable, sve, portable, sve);
+static const struct ttsort_vtable vt_sve = MAKE_VTABLE("sve", sve, sve, sve, sve, portable, portable, sve, portable, sve);
 #endif
 #endif
 #ifdef TTSORT_ENABLE_RVV
-static const struct ttsort_vtable vt_rvv = MAKE_VTABLE("rvv", rvv, rvv, portable, rvv, rvv, portable, rvv);
+static const struct ttsort_vtable vt_rvv = MAKE_VTABLE("rvv", rvv, rvv, rvv, rvv, portable, rvv, rvv, portable, rvv);
 #endif
 #ifdef TTSORT_ENABLE_WASM128
 static const struct ttsort_vtable vt_wasm128 = MAKE_VTABLE_FULL("wasm128", wasm128);
@@ -189,8 +193,8 @@ static inline long ttsort_riscv_hwprobe_call(struct ttsort_riscv_hwprobe *pairs,
 #endif
 
 #if (defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)) && \
-    (defined(__GNUC__) || defined(__clang__))
-#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2) || defined(TTSORT_ENABLE_SSE42)
+    (defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2) || defined(TTSORT_ENABLE_SSE42))
+#if defined(__GNUC__) || defined(__clang__)
 static inline void ttsort_x86_cpuid(uint32_t leaf, uint32_t subleaf,
                                     uint32_t *eax, uint32_t *ebx,
                                     uint32_t *ecx, uint32_t *edx) {
@@ -198,7 +202,6 @@ static inline void ttsort_x86_cpuid(uint32_t leaf, uint32_t subleaf,
             : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
             : "a"(leaf), "c"(subleaf));
 }
-#endif
 #if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
 static inline uint64_t ttsort_x86_xgetbv0(void) {
     uint32_t lo, hi;
@@ -206,15 +209,39 @@ static inline uint64_t ttsort_x86_xgetbv0(void) {
     return ((uint64_t)hi << 32) | (uint64_t)lo;
 }
 #endif
+#elif defined(_MSC_VER)
+static inline void ttsort_x86_cpuid(uint32_t leaf, uint32_t subleaf,
+                                    uint32_t *eax, uint32_t *ebx,
+                                    uint32_t *ecx, uint32_t *edx) {
+    int info[4] = {0, 0, 0, 0};
+    __cpuidex(info, (int)leaf, (int)subleaf);
+    *eax = (uint32_t)info[0]; *ebx = (uint32_t)info[1];
+    *ecx = (uint32_t)info[2]; *edx = (uint32_t)info[3];
+}
+#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
+static inline uint64_t ttsort_x86_xgetbv0(void) {
+    return (uint64_t)_xgetbv(0);
+}
+#endif
+#endif
+#ifdef TTSORT_ENABLE_AVX2
+/* Leaf-0 vendor string "AuthenticAMD": ebx="Auth", edx="enti", ecx="cAMD". */
+static inline int ttsort_x86_is_amd(uint32_t ebx, uint32_t ecx, uint32_t edx) {
+    return (((ebx ^ 0x68747541u) | (edx ^ 0x69746e65u) | (ecx ^ 0x444d4163u)) == 0u);
+}
+#endif
 #endif
 
 static const struct ttsort_vtable *ttsort_detect(void) {
 #if defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)
-#if defined(__GNUC__) || defined(__clang__)
-#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2) || defined(TTSORT_ENABLE_SSE42)
+#if (defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)) && \
+    (defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2) || defined(TTSORT_ENABLE_SSE42))
     uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
     ttsort_x86_cpuid(0u, 0u, &eax, &ebx, &ecx, &edx);
     uint32_t max_leaf = eax;
+#ifdef TTSORT_ENABLE_AVX2
+    int is_amd = ttsort_x86_is_amd(ebx, ecx, edx);
+#endif
     if (max_leaf >= 1u) {
         ttsort_x86_cpuid(1u, 0u, &eax, &ebx, &ecx, &edx);
 #ifdef TTSORT_ENABLE_SSE42
@@ -223,15 +250,15 @@ static const struct ttsort_vtable *ttsort_detect(void) {
 #if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
         int has_osxsave = (ecx & (1u << 27)) != 0u;
         int has_avx = (ecx & (1u << 28)) != 0u;
-        if (max_leaf >= 7u && has_osxsave && has_avx) {
+        if ((max_leaf >= 7u) & has_osxsave & has_avx) {
             uint64_t xcr0 = ttsort_x86_xgetbv0();
             ttsort_x86_cpuid(7u, 0u, &eax, &ebx, &ecx, &edx);
 #ifdef TTSORT_ENABLE_AVX512
             const uint32_t avx512_bits = (1u << 16) | (1u << 17) | (1u << 30) | (1u << 31);
-            if (((xcr0 & 0xE6ULL) == 0xE6ULL) && ((ebx & avx512_bits) == avx512_bits)) return &vt_avx512;
+            if (((xcr0 & 0xE6ULL) == 0xE6ULL) & ((ebx & avx512_bits) == avx512_bits)) return &vt_avx512;
 #endif
 #ifdef TTSORT_ENABLE_AVX2
-            if (((xcr0 & 0x6ULL) == 0x6ULL) && (ebx & (1u << 5))) return &vt_avx2;
+            if (((xcr0 & 0x6ULL) == 0x6ULL) & ((ebx & (1u << 5)) != 0u)) return ttsort_avx2_vt[is_amd];
 #endif
         }
 #endif
@@ -239,58 +266,22 @@ static const struct ttsort_vtable *ttsort_detect(void) {
         if (has_sse42) return &vt_sse42;
 #endif
     }
-#endif
-#elif defined(_MSC_VER)
-#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2) || defined(TTSORT_ENABLE_SSE42)
-    int cpu_info[4] = {0, 0, 0, 0};
-    __cpuid(cpu_info, 0);
-    int max_leaf = cpu_info[0];
-    if (max_leaf >= 1) {
-        __cpuid(cpu_info, 1);
-#ifdef TTSORT_ENABLE_SSE42
-        int has_sse42 = (cpu_info[2] & (1 << 20)) != 0;
-#endif
-#if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
-        int has_osxsave = (cpu_info[2] & (1 << 27)) != 0;
-        int has_avx = (cpu_info[2] & (1 << 28)) != 0;
-        if (max_leaf >= 7 && has_osxsave && has_avx) {
-            unsigned __int64 xcr0 = _xgetbv(0);
-            __cpuidex(cpu_info, 7, 0);
-#ifdef TTSORT_ENABLE_AVX512
-            const unsigned avx512_bits = (1u << 16) | (1u << 17) | (1u << 30) | (1u << 31);
-            if (((xcr0 & 0xE6ULL) == 0xE6ULL) && (((unsigned)cpu_info[1] & avx512_bits) == avx512_bits)) return &vt_avx512;
-#endif
-#ifdef TTSORT_ENABLE_AVX2
-            if (((xcr0 & 0x6ULL) == 0x6ULL) && ((unsigned)cpu_info[1] & (1u << 5))) {
-                return &vt_avx2;
-            }
-#endif
-        }
-#endif
-#ifdef TTSORT_ENABLE_SSE42
-        if (has_sse42) return &vt_sse42;
-#endif
-    }
-#endif
 #endif
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #ifdef TTSORT_ENABLE_SVE
 #if defined(__linux__)
-    if ((getauxval(AT_HWCAP) & (1UL << 22)) && ttsort_sve_is_pow2_vl()) { /* HWCAP_SVE */
-        return &vt_sve;
-    }
+    /* Cache CPU SVE capability (&vt_sve); per-thread VL (128b vs >=256b vs non-pow2)
+     * is resolved on every entry in ttsort_sve_check_vt(). */
+    if (getauxval(AT_HWCAP) & (1UL << 22)) return &vt_sve; /* HWCAP_SVE */
 #elif defined(__FreeBSD__)
     {
         unsigned long hwcap = 0;
-        if (elf_aux_info(AT_HWCAP, &hwcap, sizeof hwcap) == 0 &&
-            (hwcap & (1UL << 22)) && ttsort_sve_is_pow2_vl()) {
+        if (elf_aux_info(AT_HWCAP, &hwcap, sizeof hwcap) == 0 && (hwcap & (1UL << 22))) {
             return &vt_sve;
         }
     }
 #elif defined(__ARM_FEATURE_SVE)
-    if (ttsort_sve_is_pow2_vl()) {
-        return &vt_sve;
-    }
+    return &vt_sve;
 #endif
 #endif
 #ifdef TTSORT_ENABLE_NEON
@@ -345,12 +336,18 @@ static const struct ttsort_vtable *ttsort_init_all(void) {
 
 #if defined(__aarch64__) && defined(TTSORT_ENABLE_SVE)
 static inline const struct ttsort_vtable *ttsort_sve_check_vt(const struct ttsort_vtable *vt) {
-    /* SVE vector length is per-thread on Linux (prctl PR_SVE_SET_VL); guard every entry. */
-    if (vt == &vt_sve && !ttsort_sve_is_pow2_vl()) {
+    /* SVE vector length is per-thread on Linux (prctl PR_SVE_SET_VL); resolve
+     * vt_sve (>=256b), vt_sve128 (128b), or non-SVE fallback on every entry. */
+    if (vt == &vt_sve) {
+        if (!ttsort_sve_is_pow2_vl()) {
 #ifdef TTSORT_ENABLE_NEON
-        return &vt_neon;
+            return &vt_neon;
 #else
-        return &vt_portable;
+            return &vt_portable;
+#endif
+        }
+#ifdef TTSORT_ENABLE_NEON
+        if (ttsort_sve_vl_words() < 8) return &vt_sve128;
 #endif
     }
     return vt;

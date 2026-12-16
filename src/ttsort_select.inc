@@ -56,21 +56,33 @@ SEL_AINLINE uint64_t SEL_FN(ct_eq_u64)(uint64_t a, uint64_t b) {
     return 1ULL ^ (((d | (0ULL - d)) >> 63) & 1ULL);
 }
 
-/* Accumulate 64-element bit-sliced 4-bit minterms into cnt[0..15] with zero secret indexing. */
+/* Accumulate 64-element bit-sliced 4-bit minterms into cnt[0..15] with zero secret indexing.
+ * Depth-first tree expansion plus opaque cnt base prevents scalar-replacement of cnt[0..15]
+ * into GPRs across the outer SIMD loop (cutting 130-197 GPR spills down to ~35-55). */
 SEL_AINLINE void SEL_FN(minterm_accum)(uint64_t eq, uint64_t b0, uint64_t b1,
                                        uint64_t b2, uint64_t b3, uint64_t cnt[16]) {
-    uint64_t e0 = eq & ~b3, e1 = eq & b3;
-    uint64_t q0 = e0 & ~b2, q1 = e0 & b2, q2 = e1 & ~b2, q3 = e1 & b2;
-    uint64_t o0 = q0 & ~b1, o1 = q0 & b1, o2 = q1 & ~b1, o3 = q1 & b1;
-    uint64_t o4 = q2 & ~b1, o5 = q2 & b1, o6 = q3 & ~b1, o7 = q3 & b1;
-    cnt[0]  += SEL_FN(popcnt64)(o0 & ~b0); cnt[1]  += SEL_FN(popcnt64)(o0 & b0);
-    cnt[2]  += SEL_FN(popcnt64)(o1 & ~b0); cnt[3]  += SEL_FN(popcnt64)(o1 & b0);
-    cnt[4]  += SEL_FN(popcnt64)(o2 & ~b0); cnt[5]  += SEL_FN(popcnt64)(o2 & b0);
-    cnt[6]  += SEL_FN(popcnt64)(o3 & ~b0); cnt[7]  += SEL_FN(popcnt64)(o3 & b0);
-    cnt[8]  += SEL_FN(popcnt64)(o4 & ~b0); cnt[9]  += SEL_FN(popcnt64)(o4 & b0);
-    cnt[10] += SEL_FN(popcnt64)(o5 & ~b0); cnt[11] += SEL_FN(popcnt64)(o5 & b0);
-    cnt[12] += SEL_FN(popcnt64)(o6 & ~b0); cnt[13] += SEL_FN(popcnt64)(o6 & b0);
-    cnt[14] += SEL_FN(popcnt64)(o7 & ~b0); cnt[15] += SEL_FN(popcnt64)(o7 & b0);
+    uint64_t *cp = cnt;
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__("" : "+r"(cp));
+#endif
+    uint64_t nb0 = ~b0, nb1 = ~b1;
+    uint64_t e, q, o;
+
+    e = eq & ~b3;
+    q = e & ~b2;
+    o = q & nb1; cp[0]  += SEL_FN(popcnt64)(o & nb0); cp[1]  += SEL_FN(popcnt64)(o & b0);
+    o = q &  b1; cp[2]  += SEL_FN(popcnt64)(o & nb0); cp[3]  += SEL_FN(popcnt64)(o & b0);
+    q = e &  b2;
+    o = q & nb1; cp[4]  += SEL_FN(popcnt64)(o & nb0); cp[5]  += SEL_FN(popcnt64)(o & b0);
+    o = q &  b1; cp[6]  += SEL_FN(popcnt64)(o & nb0); cp[7]  += SEL_FN(popcnt64)(o & b0);
+
+    e = eq & b3;
+    q = e & ~b2;
+    o = q & nb1; cp[8]  += SEL_FN(popcnt64)(o & nb0); cp[9]  += SEL_FN(popcnt64)(o & b0);
+    o = q &  b1; cp[10] += SEL_FN(popcnt64)(o & nb0); cp[11] += SEL_FN(popcnt64)(o & b0);
+    q = e &  b2;
+    o = q & nb1; cp[12] += SEL_FN(popcnt64)(o & nb0); cp[13] += SEL_FN(popcnt64)(o & b0);
+    o = q &  b1; cp[14] += SEL_FN(popcnt64)(o & nb0); cp[15] += SEL_FN(popcnt64)(o & b0);
 }
 
 TTSORT_NOINLINE static void SEL_FN(minterm_accum_tail)(uint64_t eq, uint64_t b0, uint64_t b1,
@@ -112,16 +124,16 @@ SEL_AINLINE __m512i SEL_FN(load_u32_v512_flt)(const uint32_t *p, __m512i vsign) 
     return _mm512_xor_si512(v, _mm512_or_si512(_mm512_srai_epi32(v, 31), vsign));
 }
 #elif SEL_BACKEND == 2
-SEL_AINLINE __m256i SEL_FN(load_s32_v256_int)(const uint32_t *p, __m256i vx) {
+SEL_AINLINE __m256i SEL_FN(load_v256_xor)(const void *p, __m256i vx) {
     return _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)p), vx);
 }
 SEL_AINLINE __m256i SEL_FN(load_s32_v256_flt)(const uint32_t *p) {
     __m256i v = _mm256_loadu_si256((const __m256i *)p);
     return _mm256_xor_si256(v, _mm256_srli_epi32(_mm256_srai_epi32(v, 31), 1));
 }
-SEL_AINLINE __m256i SEL_FN(load_u32_v256_m)(const uint32_t *p, __m256i vx, __m256i vf) {
+SEL_AINLINE __m256i SEL_FN(load_u32_v256_flt)(const uint32_t *p, __m256i vsign) {
     __m256i v = _mm256_loadu_si256((const __m256i *)p);
-    return _mm256_xor_si256(v, _mm256_or_si256(_mm256_and_si256(_mm256_srai_epi32(v, 31), vf), vx));
+    return _mm256_xor_si256(v, _mm256_or_si256(_mm256_srai_epi32(v, 31), vsign));
 }
 SEL_AINLINE uint64_t SEL_FN(hsum_u32_v256)(__m256i v) {
     __m128i lo = _mm256_castsi256_si128(v);
@@ -212,6 +224,31 @@ SEL_AINLINE v128_t SEL_FN(load_u32_w128_m)(const uint32_t *p, v128_t vx, v128_t 
         a3 = SUB_OP(a3, CMP_OP(vt3, v0));                                         \
     }                                                                             \
 } while (0)
+#define SEL_V256_4B_LOOP(GCNT, STEP, TOP_SH, CMP_EQ, SLLI, ADD, CAST_F, MOVEMASK, LOAD_FN) do { \
+    for (; i + 64 <= n; i += 64) {                                                \
+        uint64_t eq = (shift == (TOP_SH)) ? ~0ULL : 0ULL;                         \
+        uint64_t b0 = 0, b1 = 0, b2 = 0, b3 = 0;                                  \
+        for (int g = 0; g < (GCNT); g++) {                                        \
+            __m256i v = LOAD_FN(x + i + g * (STEP), vx);                          \
+            int sh = g * (STEP);                                                  \
+            if (shift != (TOP_SH)) {                                              \
+                uint64_t me = (uint64_t)(uint32_t)MOVEMASK(                       \
+                    CAST_F(CMP_EQ(_mm256_and_si256(v, v_pmask), v_prefix)));      \
+                eq |= me << sh;                                                   \
+            }                                                                     \
+            __m256i vs = SLLI(v, lsh);                                            \
+            uint64_t m3 = (uint64_t)(uint32_t)MOVEMASK(CAST_F(vs));               \
+            vs = ADD(vs, vs);                                                     \
+            uint64_t m2 = (uint64_t)(uint32_t)MOVEMASK(CAST_F(vs));               \
+            vs = ADD(vs, vs);                                                     \
+            uint64_t m1 = (uint64_t)(uint32_t)MOVEMASK(CAST_F(vs));               \
+            vs = ADD(vs, vs);                                                     \
+            uint64_t m0 = (uint64_t)(uint32_t)MOVEMASK(CAST_F(vs));               \
+            b0 |= m0 << sh; b1 |= m1 << sh; b2 |= m2 << sh; b3 |= m3 << sh;       \
+        }                                                                         \
+        SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);                           \
+    }                                                                             \
+} while (0)
 #endif
 
 /* 2-bit (4-way) vector-accumulator 32-bit selection (16 passes). */
@@ -267,8 +304,8 @@ TTSORT_NOINLINE static uint32_t SEL_FN(select32_4a)(const uint32_t *x, long long
                               SEL_FN(load_s32_v256_flt)(x + i + 8), end);
             } else {
                 SEL_V256_LOOP(8, _mm256_cmpgt_epi32, _mm256_sub_epi32,
-                              SEL_FN(load_s32_v256_int)(x + i, vsx),
-                              SEL_FN(load_s32_v256_int)(x + i + 8, vsx), end);
+                              SEL_FN(load_v256_xor)(x + i, vsx),
+                              SEL_FN(load_v256_xor)(x + i + 8, vsx), end);
             }
             c1 += SEL_FN(hsum_u32_v256)(a1);
             c2 += SEL_FN(hsum_u32_v256)(a2);
@@ -394,30 +431,17 @@ TTSORT_NOINLINE static uint32_t SEL_FN(select32_4b)(const uint32_t *x, long long
         }
 #elif SEL_BACKEND == 2
         __m256i vx = _mm256_set1_epi32((int32_t)xmask);
-        __m256i vf = _mm256_set1_epi32((int32_t)fmask);
         __m256i v_pmask  = _mm256_set1_epi32((int32_t)pmask);
         __m256i v_prefix = _mm256_set1_epi32((int32_t)prefix);
         int lsh = 28 - shift;
-        for (; i + 64 <= n; i += 64) {
-            uint64_t eq = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-            for (int g = 0; g < 8; g++) {
-                __m256i v = SEL_FN(load_u32_v256_m)(x + i + g * 8, vx, vf);
-                uint64_t me = (shift == 28)
-                    ? 0xFFULL
-                    : (uint64_t)(uint32_t)_mm256_movemask_ps(
-                          _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_and_si256(v, v_pmask), v_prefix)));
-                __m256i vs = _mm256_slli_epi32(v, lsh);
-                uint64_t m3 = (uint64_t)(uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(vs));
-                vs = _mm256_add_epi32(vs, vs);
-                uint64_t m2 = (uint64_t)(uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(vs));
-                vs = _mm256_add_epi32(vs, vs);
-                uint64_t m1 = (uint64_t)(uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(vs));
-                vs = _mm256_add_epi32(vs, vs);
-                uint64_t m0 = (uint64_t)(uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(vs));
-                int sh = g * 8;
-                eq |= me << sh; b0 |= m0 << sh; b1 |= m1 << sh; b2 |= m2 << sh; b3 |= m3 << sh;
-            }
-            SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);
+        if (mode == 2) {
+            SEL_V256_4B_LOOP(8, 8, 28, _mm256_cmpeq_epi32, _mm256_slli_epi32,
+                             _mm256_add_epi32, _mm256_castsi256_ps, _mm256_movemask_ps,
+                             SEL_FN(load_u32_v256_flt));
+        } else {
+            SEL_V256_4B_LOOP(8, 8, 28, _mm256_cmpeq_epi32, _mm256_slli_epi32,
+                             _mm256_add_epi32, _mm256_castsi256_ps, _mm256_movemask_ps,
+                             SEL_FN(load_v256_xor));
         }
 #elif SEL_BACKEND == 4
         static const uint32_t bitw4[4] = {1u, 2u, 4u, 8u};
@@ -562,18 +586,15 @@ SEL_AINLINE __m512i SEL_FN(load_u64_v512_flt)(const uint64_t *p, __m512i vsign) 
     return _mm512_xor_si512(v, _mm512_or_si512(_mm512_srai_epi64(v, 63), vsign));
 }
 #elif SEL_BACKEND == 2
-SEL_AINLINE __m256i SEL_FN(load_s64_v256_int)(const uint64_t *p, __m256i vx) {
-    return _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)p), vx);
-}
 SEL_AINLINE __m256i SEL_FN(load_s64_v256_flt)(const uint64_t *p) {
     __m256i v = _mm256_loadu_si256((const __m256i *)p);
     __m256i m = _mm256_srli_epi64(_mm256_cmpgt_epi64(_mm256_setzero_si256(), v), 1);
     return _mm256_xor_si256(v, m);
 }
-SEL_AINLINE __m256i SEL_FN(load_u64_v256_m)(const uint64_t *p, __m256i vx, __m256i vf) {
+SEL_AINLINE __m256i SEL_FN(load_u64_v256_flt)(const uint64_t *p, __m256i vsign) {
     __m256i v = _mm256_loadu_si256((const __m256i *)p);
     __m256i neg = _mm256_cmpgt_epi64(_mm256_setzero_si256(), v);
-    return _mm256_xor_si256(v, _mm256_or_si256(_mm256_and_si256(neg, vf), vx));
+    return _mm256_xor_si256(v, _mm256_or_si256(neg, vsign));
 }
 SEL_AINLINE uint64_t SEL_FN(hsum_u64_v256)(__m256i v) {
     __m128i lo = _mm256_castsi256_si128(v);
@@ -652,8 +673,8 @@ TTSORT_NOINLINE static uint64_t SEL_FN(select64_4a)(const uint64_t *x, long long
                           SEL_FN(load_s64_v256_flt)(x + i + 4), n);
         } else {
             SEL_V256_LOOP(4, _mm256_cmpgt_epi64, _mm256_sub_epi64,
-                          SEL_FN(load_s64_v256_int)(x + i, vsx),
-                          SEL_FN(load_s64_v256_int)(x + i + 4, vsx), n);
+                          SEL_FN(load_v256_xor)(x + i, vsx),
+                          SEL_FN(load_v256_xor)(x + i + 4, vsx), n);
         }
         c1 = SEL_FN(hsum_u64_v256)(a1);
         c2 = SEL_FN(hsum_u64_v256)(a2);
@@ -772,30 +793,17 @@ TTSORT_NOINLINE static uint64_t SEL_FN(select64_4b)(const uint64_t *x, long long
         }
 #elif SEL_BACKEND == 2
         __m256i vx = _mm256_set1_epi64x((int64_t)xmask);
-        __m256i vf = _mm256_set1_epi64x((int64_t)fmask);
         __m256i v_pmask  = _mm256_set1_epi64x((int64_t)pmask);
         __m256i v_prefix = _mm256_set1_epi64x((int64_t)prefix);
         int lsh = 60 - shift;
-        for (; i + 64 <= n; i += 64) {
-            uint64_t eq = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-            for (int g = 0; g < 16; g++) {
-                __m256i v = SEL_FN(load_u64_v256_m)(x + i + g * 4, vx, vf);
-                uint64_t me = (shift == 60)
-                    ? 0xFULL
-                    : (uint64_t)(uint32_t)_mm256_movemask_pd(
-                          _mm256_castsi256_pd(_mm256_cmpeq_epi64(_mm256_and_si256(v, v_pmask), v_prefix)));
-                __m256i vs = _mm256_slli_epi64(v, lsh);
-                uint64_t m3 = (uint64_t)(uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(vs));
-                vs = _mm256_add_epi64(vs, vs);
-                uint64_t m2 = (uint64_t)(uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(vs));
-                vs = _mm256_add_epi64(vs, vs);
-                uint64_t m1 = (uint64_t)(uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(vs));
-                vs = _mm256_add_epi64(vs, vs);
-                uint64_t m0 = (uint64_t)(uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(vs));
-                int sh = g * 4;
-                eq |= me << sh; b0 |= m0 << sh; b1 |= m1 << sh; b2 |= m2 << sh; b3 |= m3 << sh;
-            }
-            SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);
+        if (mode == 2) {
+            SEL_V256_4B_LOOP(16, 4, 60, _mm256_cmpeq_epi64, _mm256_slli_epi64,
+                             _mm256_add_epi64, _mm256_castsi256_pd, _mm256_movemask_pd,
+                             SEL_FN(load_u64_v256_flt));
+        } else {
+            SEL_V256_4B_LOOP(16, 4, 60, _mm256_cmpeq_epi64, _mm256_slli_epi64,
+                             _mm256_add_epi64, _mm256_castsi256_pd, _mm256_movemask_pd,
+                             SEL_FN(load_v256_xor));
         }
 #elif SEL_BACKEND == 4
         static const uint64_t bitw2[2] = {1ULL, 2ULL};
@@ -1077,6 +1085,9 @@ uint16_t SEL_FN(uint16_select)(const uint16_t *x, long long n, long long k) {
 #endif
 #ifdef SEL_V256_LOOP
 #undef SEL_V256_LOOP
+#endif
+#ifdef SEL_V256_4B_LOOP
+#undef SEL_V256_4B_LOOP
 #endif
 #undef SEL_CAT2
 #undef SEL_CAT

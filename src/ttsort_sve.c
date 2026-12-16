@@ -165,6 +165,10 @@ int ttsort_sve_is_pow2_vl(void) {
     uint64_t w = svcntw();
     return (w >= 4u) && (w <= 16u) && ((w & (w - 1u)) == 0u);
 }
+
+int ttsort_sve_vl_words(void) {
+    return (int)svcntw();
+}
 #else
 typedef int ttsort_sve_unused_tu;
 #endif /* __aarch64__ && __ARM_FEATURE_SVE */
