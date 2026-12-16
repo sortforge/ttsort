@@ -436,6 +436,72 @@ TTSORT_NOINLINE static void VPM_FN(vs8)(VPM_TY *x) {
     VPM_STORE(x + 4 * VPM_LANES, v4); VPM_STORE(x + 5 * VPM_LANES, v5);
     VPM_STORE(x + 6 * VPM_LANES, v6); VPM_STORE(x + 7 * VPM_LANES, v7);
 }
+
+#ifdef VPM_ENABLE_SMOOTH3
+/* 12-register optimal-depth Sort_12 (40 compare-exchanges, 0 spills on 16/32-reg ISAs). */
+TTSORT_NOINLINE static void VPM_FN(vs12)(VPM_TY *x) {
+    VPM_VEC v0  = VPM_LOAD(x + 0 * VPM_LANES),  v1  = VPM_LOAD(x + 1 * VPM_LANES);
+    VPM_VEC v2  = VPM_LOAD(x + 2 * VPM_LANES),  v3  = VPM_LOAD(x + 3 * VPM_LANES);
+    VPM_VEC v4  = VPM_LOAD(x + 4 * VPM_LANES),  v5  = VPM_LOAD(x + 5 * VPM_LANES);
+    VPM_VEC v6  = VPM_LOAD(x + 6 * VPM_LANES),  v7  = VPM_LOAD(x + 7 * VPM_LANES);
+    VPM_VEC v8  = VPM_LOAD(x + 8 * VPM_LANES),  v9  = VPM_LOAD(x + 9 * VPM_LANES);
+    VPM_VEC v10 = VPM_LOAD(x + 10 * VPM_LANES), v11 = VPM_LOAD(x + 11 * VPM_LANES);
+    VPM_MM(v4, v8);   VPM_MM(v5, v6);   VPM_MM(v7, v11);  VPM_MM(v9, v10);
+    VPM_MM(v0, v5);   VPM_MM(v1, v7);   VPM_MM(v2, v9);   VPM_MM(v3, v4);
+    VPM_MM(v0, v1);   VPM_MM(v2, v3);   VPM_MM(v4, v5);   VPM_MM(v6, v8);
+    VPM_MM(v7, v9);   VPM_MM(v10, v11); VPM_MM(v0, v2);   VPM_MM(v1, v3);
+    VPM_MM(v4, v10);  VPM_MM(v5, v11);  VPM_MM(v6, v7);   VPM_MM(v8, v9);
+    VPM_MM(v1, v2);   VPM_MM(v4, v6);   VPM_MM(v5, v7);   VPM_MM(v8, v10);
+    VPM_MM(v9, v11);  VPM_MM(v1, v4);   VPM_MM(v2, v6);   VPM_MM(v5, v8);
+    VPM_MM(v7, v10);  VPM_MM(v2, v4);   VPM_MM(v3, v6);   VPM_MM(v3, v5);
+    VPM_MM(v6, v8);   VPM_MM(v7, v9);   VPM_MM(v3, v4);   VPM_MM(v5, v6);
+    VPM_MM(v7, v8);   VPM_MM(v9, v10);  VPM_MM(v6, v7);   VPM_MM(v8, v9);
+    VPM_STORE(x + 0 * VPM_LANES, v0);   VPM_STORE(x + 1 * VPM_LANES, v1);
+    VPM_STORE(x + 2 * VPM_LANES, v2);   VPM_STORE(x + 3 * VPM_LANES, v3);
+    VPM_STORE(x + 4 * VPM_LANES, v4);   VPM_STORE(x + 5 * VPM_LANES, v5);
+    VPM_STORE(x + 6 * VPM_LANES, v6);   VPM_STORE(x + 7 * VPM_LANES, v7);
+    VPM_STORE(x + 8 * VPM_LANES, v8);   VPM_STORE(x + 9 * VPM_LANES, v9);
+    VPM_STORE(x + 10 * VPM_LANES, v10); VPM_STORE(x + 11 * VPM_LANES, v11);
+}
+
+/* 12-register exact M_4(3) 4-way column merge (29 compare-exchanges, 0 spills). */
+TTSORT_NOINLINE static void VPM_FN(vm4_3)(VPM_TY *x, long long stride) {
+    long long S = stride * (long long)(VPM_LANES);
+    for (long long t = 0; t < S; t += (long long)(VPM_LANES)) {
+        VPM_TY *p = x + t;
+        VPM_VEC v0  = VPM_LOAD(p + 0 * S),  v1  = VPM_LOAD(p + 1 * S),  v2  = VPM_LOAD(p + 2 * S);
+        VPM_VEC v3  = VPM_LOAD(p + 3 * S),  v4  = VPM_LOAD(p + 4 * S),  v5  = VPM_LOAD(p + 5 * S);
+        VPM_VEC v6  = VPM_LOAD(p + 6 * S),  v7  = VPM_LOAD(p + 7 * S),  v8  = VPM_LOAD(p + 8 * S);
+        VPM_VEC v9  = VPM_LOAD(p + 9 * S),  v10 = VPM_LOAD(p + 10 * S), v11 = VPM_LOAD(p + 11 * S);
+        /* M(3,3) on [0..2] + [3..5] -> sorted order [0, 1, 2, 4, 3, 5] */
+        VPM_MM(v0, v3);   VPM_MM(v2, v5);   VPM_MM(v2, v3);
+        VPM_MM(v1, v4);   VPM_MM(v1, v2);   VPM_MM(v4, v3);
+        /* M(3,3) on [6..8] + [9..11] -> sorted order [6, 7, 8, 10, 9, 11] */
+        VPM_MM(v6, v9);   VPM_MM(v8, v11);  VPM_MM(v8, v9);
+        VPM_MM(v7, v10);  VPM_MM(v7, v8);   VPM_MM(v10, v9);
+        /* M(6,6) on [0,1,2,4,3,5] + [6,7,8,10,9,11] */
+        VPM_MM(v0, v6);   VPM_MM(v3, v9);   VPM_MM(v3, v6);
+        VPM_MM(v2, v8);   VPM_MM(v2, v3);   VPM_MM(v8, v6);
+        VPM_MM(v1, v7);   VPM_MM(v5, v11);  VPM_MM(v5, v7);
+        VPM_MM(v4, v10);  VPM_MM(v4, v5);   VPM_MM(v10, v7);
+        VPM_MM(v1, v2);   VPM_MM(v4, v3);   VPM_MM(v5, v8);
+        VPM_MM(v10, v6);  VPM_MM(v7, v9);
+        VPM_STORE(p + 0 * S, v0);   VPM_STORE(p + 1 * S, v1);   VPM_STORE(p + 2 * S, v2);
+        VPM_STORE(p + 3 * S, v4);   VPM_STORE(p + 4 * S, v3);   VPM_STORE(p + 5 * S, v5);
+        VPM_STORE(p + 6 * S, v8);   VPM_STORE(p + 7 * S, v10);  VPM_STORE(p + 8 * S, v6);
+        VPM_STORE(p + 9 * S, v7);   VPM_STORE(p + 10 * S, v9);  VPM_STORE(p + 11 * S, v11);
+    }
+}
+
+static void VPM_FN(vpm_vsort_48)(VPM_TY *x) {
+    VPM_FN(vs12)(x);
+    VPM_FN(vs12)(x + 12 * (long long)(VPM_LANES));
+    VPM_FN(vs12)(x + 24 * (long long)(VPM_LANES));
+    VPM_FN(vs12)(x + 36 * (long long)(VPM_LANES));
+    VPM_FN(vm4_3)(x, 4);
+    VPM_FN(vf4_4_reg)(x, 12, 1);
+}
+#endif
 #endif /* !VPM_VS16_ONLY */
 
 #ifndef VPM_CUSTOM_VS16
@@ -734,4 +800,7 @@ TTSORT_NOINLINE static void VPM_FN(reverse)(VPM_TY *x, long long n) {
 #undef VPM_VS16_ONLY
 #undef VPM_NO_REVERSE
 #undef VPM_NO_VMERGE
+#ifdef VPM_ENABLE_SMOOTH3
+#undef VPM_ENABLE_SMOOTH3
+#endif
 #undef VPM_BARRIER
