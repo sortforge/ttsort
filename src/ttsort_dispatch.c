@@ -140,6 +140,7 @@ static const struct ttsort_vtable vt_sse42 = MAKE_VTABLE_FULL("sse42", sse42);
 #ifdef TTSORT_ENABLE_AVX2
 static const struct ttsort_vtable vt_avx2 = MAKE_VTABLE_FULL("avx2", avx2);
 static const struct ttsort_vtable vt_avx2_amd = MAKE_VTABLE("avx2", avx2, avx2_amd, avx2, avx2, avx2, avx2, avx2, avx2, avx2);
+static const struct ttsort_vtable *const ttsort_avx2_vt[2] = { &vt_avx2, &vt_avx2_amd };
 #endif
 #ifdef TTSORT_ENABLE_AVX512
 static const struct ttsort_vtable vt_avx512 = MAKE_VTABLE_FULL("avx512", avx512);
@@ -249,15 +250,15 @@ static const struct ttsort_vtable *ttsort_detect(void) {
 #if defined(TTSORT_ENABLE_AVX512) || defined(TTSORT_ENABLE_AVX2)
         int has_osxsave = (ecx & (1u << 27)) != 0u;
         int has_avx = (ecx & (1u << 28)) != 0u;
-        if (max_leaf >= 7u && has_osxsave && has_avx) {
+        if ((max_leaf >= 7u) & has_osxsave & has_avx) {
             uint64_t xcr0 = ttsort_x86_xgetbv0();
             ttsort_x86_cpuid(7u, 0u, &eax, &ebx, &ecx, &edx);
 #ifdef TTSORT_ENABLE_AVX512
             const uint32_t avx512_bits = (1u << 16) | (1u << 17) | (1u << 30) | (1u << 31);
-            if (((xcr0 & 0xE6ULL) == 0xE6ULL) && ((ebx & avx512_bits) == avx512_bits)) return &vt_avx512;
+            if (((xcr0 & 0xE6ULL) == 0xE6ULL) & ((ebx & avx512_bits) == avx512_bits)) return &vt_avx512;
 #endif
 #ifdef TTSORT_ENABLE_AVX2
-            if (((xcr0 & 0x6ULL) == 0x6ULL) && (ebx & (1u << 5))) return is_amd ? &vt_avx2_amd : &vt_avx2;
+            if (((xcr0 & 0x6ULL) == 0x6ULL) & ((ebx & (1u << 5)) != 0u)) return ttsort_avx2_vt[is_amd];
 #endif
         }
 #endif
