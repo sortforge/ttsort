@@ -383,6 +383,66 @@ static void check_oom_suite(void) {
         free(i32); free(ri32); free(oi32); free(v32); free(ov32);
         free(u64); free(ru64); free(ou64); free(v64); free(ov64); free(ov32_as64);
     }
+
+    /* 4. Caller-supplied scratch guarantees zero malloc calls even for k >= 4096 (pow2, non-pow2, streaming). */
+    {
+        const long long k = 4096;
+        const long long ns[3] = { 4096, 4500, 9000 };
+        const long long nmax = 9000;
+        int32_t *keys = (int32_t *)xmalloc((size_t)nmax * sizeof *keys, "setup scratch0");
+        int32_t *ref = (int32_t *)xmalloc((size_t)nmax * sizeof *ref, "setup scratch0");
+        uint32_t *vals = (uint32_t *)xmalloc((size_t)nmax * sizeof *vals, "setup scratch0");
+        int32_t *ok = (int32_t *)xmalloc((size_t)k * sizeof *ok, "setup scratch0");
+        uint32_t *ov = (uint32_t *)xmalloc((size_t)k * sizeof *ov, "setup scratch0");
+        uint64_t *idx = (uint64_t *)xmalloc((size_t)k * sizeof *idx, "setup scratch0");
+        size_t sc32_b = ttsort_topk_scratch_bytes(k, TTSORT_TOPK_KV_32_32_ELEM_BYTES);
+        size_t sc64_b = ttsort_topk_scratch_bytes(k, TTSORT_TOPK_KV_64_ELEM_BYTES);
+        void *sc = xmalloc(sc64_b > sc32_b ? sc64_b : sc32_b, "setup scratch0");
+
+        for (long long i = 0; i < nmax; i++) {
+            keys[i] = (int32_t)next_u64();
+            vals[i] = (uint32_t)i;
+        }
+        for (int t = 0; t < 3; t++) {
+            long long n = ns[t];
+            memcpy(ref, keys, (size_t)n * sizeof *ref);
+            ttsort_int32(ref, n);
+
+            long long before = oom_hits;
+            oom_active = 1;
+            ttsort_topk_kv_i32_u32(keys, vals, n, k, ok, ov, 0, sc, sc32_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("topk_kv_i32_u32 allocated despite caller scratch");
+            if (memcmp(ok, ref, (size_t)k * sizeof *ok) != 0) fail("topk_kv_i32_u32 scratch keys");
+            for (long long j = 0; j < k; j++) idx[j] = (uint64_t)ov[j];
+            check_perm_i32(keys, ref, idx, n, k, "topk_kv_i32_u32 scratch payloads");
+
+            before = oom_hits;
+            oom_active = 1;
+            ttsort_argtopk_i32(keys, n, k, idx, 0, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("argtopk_i32 allocated despite caller scratch");
+            check_perm_i32(keys, ref, idx, n, k, "argtopk_i32 scratch");
+#ifdef TTSORT_ENABLE_SSE42
+            before = oom_hits;
+            oom_active = 1;
+            ttsort_sse42_topk_kv_i32_u32(keys, vals, n, k, ok, ov, 0, sc, sc32_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("sse42 topk_kv_i32_u32 allocated despite caller scratch");
+            if (memcmp(ok, ref, (size_t)k * sizeof *ok) != 0) fail("sse42 topk_kv_i32_u32 scratch keys");
+            for (long long j = 0; j < k; j++) idx[j] = (uint64_t)ov[j];
+            check_perm_i32(keys, ref, idx, n, k, "sse42 topk_kv_i32_u32 scratch payloads");
+
+            before = oom_hits;
+            oom_active = 1;
+            ttsort_sse42_argtopk_i32(keys, n, k, idx, 0, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("sse42 argtopk_i32 allocated despite caller scratch");
+            check_perm_i32(keys, ref, idx, n, k, "sse42 argtopk_i32 scratch");
+#endif
+        }
+        free(sc); free(idx); free(ov); free(ok); free(vals); free(ref); free(keys);
+    }
 }
 
 int main(void) {

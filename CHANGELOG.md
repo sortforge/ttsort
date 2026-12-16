@@ -13,6 +13,7 @@
 - test: add OOM fault injection, coverage gates, and Z3 binary proofs
 - ci: enforce x86-64 CT allowlist, perf gates, and benchmark parity
 - build: harden CMake 0.x packaging and upgrade SUPERCOP exports
+- build: bump shared-library SONAME from 0 to 0.2
 - docs: refresh 7-platform benchmark results and charts
 
 ## 0.1.0 - 2026-12-12

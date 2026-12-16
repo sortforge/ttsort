@@ -31,10 +31,12 @@ set_target_properties(ttsort PROPERTIES
     VISIBILITY_INLINES_HIDDEN ON
 )
 
+include(GNUInstallDirs)
+
 target_include_directories(ttsort
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
@@ -121,7 +123,6 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^wasm")
     endif()
 endif()
 
-include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
