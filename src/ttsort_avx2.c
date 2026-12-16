@@ -1232,6 +1232,7 @@ static inline __m256i tt64_f64_flip_v(__m256i v) {
     (a) = tt_lo; \
 } while (0)
 
+#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
 #define VPM_PFX            tt16
 #define VPM_TY             int16_t
 #define VPM_VEC            __m256i
@@ -1241,7 +1242,9 @@ static inline __m256i tt64_f64_flip_v(__m256i v) {
 #define VPM_REV(v)         (v)
 #define VPM_LANES          16
 #define VPM_NO_REVERSE     1
+#if TTSORT_MAX_STACK_BYTES >= 4096
 #define VPM_ENABLE_SMOOTH3 1
+#endif
 #include "ttsort_vpm.inc"
 
 static inline __m256i tt16_swap1(__m256i v) {
@@ -1587,23 +1590,25 @@ TTSORT_NOINLINE static void tt16_vpm_sort_pad(int16_t *x, long long n, long long
     for (; i < n; i++) x[i] = buf[i];
     ttsort_secure_zero(buf, (size_t)cap * sizeof *buf);
 }
-#endif
-
 static int tt16_vpm_sort_any(int16_t *x, long long n) {
-#if TTSORT_MAX_STACK_BYTES >= 4096
     if (n >= 577 && n <= 768) { tt16_vpm_sort_48(x, n); return 1; }
     if (n >= 385 && n < 512)  { tt16_vpm_sort_pad(x, n, 512); return 1; }
-#endif
 #if TTSORT_MAX_STACK_BYTES >= 8192
     if (n >= 769 && n < 1024) { tt16_vpm_sort_pad(x, n, 1024); return 1; }
 #endif
     return 0;
 }
+#endif
+#endif /* !TTSORT_NO_MALLOC || TTSORT_MAX_STACK_BYTES >= 4096 */
 
 #define S16_PFX                avx2
 #define S16_BACKEND            2
+#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
 #define S16_VPM_SORT_POW2_HOOK tt16_vpm_sort_pow2
+#endif
+#if TTSORT_MAX_STACK_BYTES >= 4096
 #define S16_VPM_SORT_ANY_HOOK  tt16_vpm_sort_any
+#endif
 #include "ttsort_16.inc"
 #undef MINMAX16
 

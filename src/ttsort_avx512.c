@@ -179,8 +179,8 @@ static inline __m512i tt512_sort_8_i64_reg(__m512i v) {
 }
 
 #if defined(__GNUC__) && !defined(__clang__)
-typedef int32_t tt512_i32x16 __attribute__((vector_size(64)));
-typedef int32_t tt512_i32x16_u __attribute__((vector_size(64), aligned(1)));
+typedef int32_t tt512_i32x16 __attribute__((vector_size(64), __may_alias__));
+typedef int32_t tt512_i32x16_u __attribute__((vector_size(64), aligned(1), __may_alias__));
 static inline tt512_i32x16 tt512_rev16_v16si(tt512_i32x16 v) {
     return (tt512_i32x16)tt512_rev16_i32((__m512i)v);
 }
@@ -2578,9 +2578,10 @@ static inline __m512i tt512_f64_flip_v(__m512i v) {
     (a) = tt_lo; \
 } while (0)
 
+#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
 #if defined(__GNUC__) && !defined(__clang__)
-typedef int16_t tt512_i16x32 __attribute__((vector_size(64)));
-typedef int16_t tt512_i16x32_u __attribute__((vector_size(64), aligned(1)));
+typedef int16_t tt512_i16x32 __attribute__((vector_size(64), __may_alias__));
+typedef int16_t tt512_i16x32_u __attribute__((vector_size(64), aligned(1), __may_alias__));
 #define TT512_16_VPM_VEC         tt512_i16x32
 #define TT512_16_VPM_LOAD(p)     (*(const tt512_i16x32_u *)(const void *)(p))
 #define TT512_16_VPM_STORE(p, v) (*(tt512_i16x32_u *)(void *)(p) = (v))
@@ -3003,23 +3004,25 @@ TTSORT_NOINLINE static void tt512_16_vpm_sort_pad(int16_t *x, long long n, long 
     for (; i < n; i++) x[i] = buf[i];
     ttsort_secure_zero(buf, (size_t)cap * sizeof *buf);
 }
-#endif
-
 static int tt512_16_vpm_sort_any(int16_t *x, long long n) {
-#if TTSORT_MAX_STACK_BYTES >= 4096
     if (n >= 577 && n <= 768) { tt512_16_vpm_sort_24(x, n); return 1; }
     if (n >= 385 && n < 512)  { tt512_16_vpm_sort_pad(x, n, 512); return 1; }
-#endif
 #if TTSORT_MAX_STACK_BYTES >= 8192
     if (n >= 769 && n < 1024) { tt512_16_vpm_sort_pad(x, n, 1024); return 1; }
 #endif
     return 0;
 }
+#endif
+#endif /* !TTSORT_NO_MALLOC || TTSORT_MAX_STACK_BYTES >= 4096 */
 
 #define S16_PFX                avx512
 #define S16_BACKEND            3
+#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
 #define S16_VPM_SORT_POW2_HOOK tt512_16_vpm_sort_pow2
+#endif
+#if TTSORT_MAX_STACK_BYTES >= 4096
 #define S16_VPM_SORT_ANY_HOOK  tt512_16_vpm_sort_any
+#endif
 #include "ttsort_16.inc"
 #undef MINMAX16_512
 
