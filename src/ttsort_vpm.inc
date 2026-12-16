@@ -82,6 +82,224 @@ TTSORT_NOINLINE static void VPM_FN(vf4_4_reg)(VPM_TY *x, long long R, long long 
     }
 }
 
+#ifdef VPM_REGS_32
+/*
+ * Two-stage systolic wavefront-fused Van Voorhis [4,4] periodic merger.
+ * Executes the exact comparator DAG of vf4_4_reg(x, R, 4*stride) followed by
+ * vf4_4_reg(x, 4*R, stride) in one streaming pass (21 steady-state carries,
+ * peak 25 live vector registers, 0 spills on 32-reg ISAs, -50% memory traffic).
+ */
+#define VPM_VF4_BODY(wm1, r0, r1, w2, r4, w5, w8) do { \
+    VPM_MM(w2, w8);  VPM_MM(wm1, w5); \
+    VPM_MM(r1, r4);  VPM_MM(wm1, w2); \
+    VPM_MM(w2, r4);  VPM_MM(wm1, r1); \
+    VPM_MM(r1, w2);  VPM_MM(wm1, r0); \
+} while (0)
+#define VPM_VF4_EPI1(wm1, r0, r1, w2, r4, w5) do { \
+    VPM_MM(wm1, w5); \
+    VPM_MM(r1, r4);  VPM_MM(wm1, w2); \
+    VPM_MM(w2, r4);  VPM_MM(wm1, r1); \
+    VPM_MM(r1, w2);  VPM_MM(wm1, r0); \
+} while (0)
+#define VPM_VF4_EPI2(wm1, r0, r1, w2) do { \
+    VPM_MM(wm1, w2); VPM_MM(wm1, r1); \
+    VPM_MM(r1, w2);  VPM_MM(wm1, r0); \
+} while (0)
+
+TTSORT_NOINLINE static void VPM_FN(vf4x4_wave_reg)(VPM_TY *x, long long R) {
+    const long long S = (long long)(VPM_LANES);
+    VPM_VEC d0, d1, d2, d3, d4, d5, d6, d7, d8;
+    VPM_VEC p00, p01, p02, p03, p10, p11, p12, p13, p40, p41, p42, p43;
+    /* Prologue s1 = 0: Pass 1 on sub-lanes u = 0..3. */
+    {
+        VPM_VEC r1 = VPM_LOAD(x + 4 * S),  r2 = VPM_LOAD(x + 8 * S);
+        VPM_VEC r4 = VPM_LOAD(x + 16 * S), r8 = VPM_LOAD(x + 32 * S);
+        VPM_MM(r2, r8); VPM_MM(r1, r4); VPM_MM(r2, r4); VPM_MM(r1, r2);
+        d1 = r1; d5 = r2; p00 = r4; p40 = r8;
+    }
+    {
+        VPM_VEC r1 = VPM_LOAD(x + 5 * S),  r2 = VPM_LOAD(x + 9 * S);
+        VPM_VEC r4 = VPM_LOAD(x + 17 * S), r8 = VPM_LOAD(x + 33 * S);
+        VPM_MM(r2, r8); VPM_MM(r1, r4); VPM_MM(r2, r4); VPM_MM(r1, r2);
+        d2 = r1; d6 = r2; p01 = r4; p41 = r8;
+    }
+    {
+        VPM_VEC r1 = VPM_LOAD(x + 6 * S),  r2 = VPM_LOAD(x + 10 * S);
+        VPM_VEC r4 = VPM_LOAD(x + 18 * S), r8 = VPM_LOAD(x + 34 * S);
+        VPM_MM(r2, r8); VPM_MM(r1, r4); VPM_MM(r2, r4); VPM_MM(r1, r2);
+        d3 = r1; d7 = r2; p02 = r4; p42 = r8;
+    }
+    {
+        VPM_VEC r1 = VPM_LOAD(x + 7 * S),  r2 = VPM_LOAD(x + 11 * S);
+        VPM_VEC r4 = VPM_LOAD(x + 19 * S), r8 = VPM_LOAD(x + 35 * S);
+        VPM_MM(r2, r8); VPM_MM(r1, r4); VPM_MM(r2, r4); VPM_MM(r1, r2);
+        d4 = r1; d8 = r2; p03 = r4; p43 = r8;
+    }
+    /* Pass 2 prologue s2 = 0. */
+    {
+        VPM_VEC t1 = VPM_LOAD(x + 1 * S), t2 = VPM_LOAD(x + 2 * S);
+        VPM_MM(t2, d5); VPM_MM(t1, d1); VPM_MM(t2, d1); VPM_MM(t1, t2);
+        VPM_STORE(x + 1 * S, t1); VPM_STORE(x + 2 * S, t2);
+    }
+    d0  = VPM_LOAD(x + 3 * S);
+    p10 = VPM_LOAD(x + 20 * S); p11 = VPM_LOAD(x + 21 * S);
+    p12 = VPM_LOAD(x + 22 * S); p13 = VPM_LOAD(x + 23 * S);
+    VPM_BARRIER();
+    /* Steady-state wavefront: s1 = 1 .. R - 3.
+     * In-place register reuse across sub-steps u = 0..3 keeps live set <= 25. */
+    VPM_TY *q = x + 16 * S;
+    for (long long s1 = 1; s1 <= R - 3; s1++, q += 16 * S) {
+        VPM_VEC u0m = VPM_LOAD(q - 4 * S), u1m, u2m;
+        {
+            VPM_VEC w2 = VPM_LOAD(q + 8 * S), w5 = VPM_LOAD(q + 20 * S), w8 = VPM_LOAD(q + 32 * S);
+            VPM_VF4_BODY(u0m, p00, p10, w2, p40, w5, w8);
+            VPM_VF4_BODY(d0, d1, d2, d3, d5, d6, u0m);
+            VPM_STORE(q - 13 * S, d0); VPM_STORE(q - 12 * S, d1);
+            VPM_STORE(q - 11 * S, d2); VPM_STORE(q - 10 * S, d3);
+            d0 = p00; d1 = p10; d2 = w2;
+            p00 = p40; p10 = w5; p40 = w8;
+        }
+        VPM_BARRIER();
+        u1m = VPM_LOAD(q - 3 * S);
+        {
+            VPM_VEC w2 = VPM_LOAD(q + 9 * S), w5 = VPM_LOAD(q + 21 * S), w8 = VPM_LOAD(q + 33 * S);
+            VPM_VF4_BODY(u1m, p01, p11, w2, p41, w5, w8);
+            VPM_VF4_BODY(d4, d5, d6, d7, u0m, u1m, d0);
+            VPM_STORE(q - 9 * S, d4); VPM_STORE(q - 8 * S, d5);
+            VPM_STORE(q - 7 * S, d6); VPM_STORE(q - 6 * S, d7);
+            d3 = p01; d4 = p11; d5 = w2;
+            p01 = p41; p11 = w5; p41 = w8;
+        }
+        VPM_BARRIER();
+        u2m = VPM_LOAD(q - 2 * S);
+        {
+            VPM_VEC w2 = VPM_LOAD(q + 10 * S), w5 = VPM_LOAD(q + 22 * S), w8 = VPM_LOAD(q + 34 * S);
+            VPM_VF4_BODY(u2m, p02, p12, w2, p42, w5, w8);
+            VPM_VF4_BODY(d8, u0m, u1m, u2m, d0, d3, d1);
+            VPM_STORE(q - 5 * S, d8);  VPM_STORE(q - 4 * S, u0m);
+            VPM_STORE(q - 3 * S, u1m); VPM_STORE(q - 2 * S, u2m);
+            d6 = p02; d7 = p12; d8 = w2;
+            p02 = p42; p12 = w5; p42 = w8;
+        }
+        VPM_BARRIER();
+        {
+            VPM_VEC u3m = VPM_LOAD(q - 1 * S), w2 = VPM_LOAD(q + 11 * S);
+            VPM_VEC w5 = VPM_LOAD(q + 23 * S), w8 = VPM_LOAD(q + 35 * S);
+            VPM_VF4_BODY(u3m, p03, p13, w2, p43, w5, w8);
+            VPM_VF4_BODY(u3m, d0, d3, d6, d1, d4, d2);
+            VPM_STORE(q - 1 * S, u3m); VPM_STORE(q + 0 * S, d0);
+            VPM_STORE(q + 1 * S, d3);  VPM_STORE(q + 2 * S, d6);
+            /* Next d0..d8 = [f3, f4, f5, f6, f7, f8, f9, f10, f11]
+             * currently in  [p03, d1, d4, d7, p13, d2, d5, d8, w2]. */
+            d0 = p03; d3 = d7; d6 = d5; d5 = d2; d2 = d4; d4 = p13; d7 = d8; d8 = w2;
+            p03 = p43; p13 = w5; p43 = w8;
+        }
+        VPM_BARRIER();
+    }
+    /* Epilogue s1 = R - 2 (Pass 1 drops w8). */
+    {
+        VPM_VEC u0m = VPM_LOAD(q - 4 * S), u1m, u2m;
+        {
+            VPM_VEC w2 = VPM_LOAD(q + 8 * S), w5 = VPM_LOAD(q + 20 * S);
+            VPM_VF4_EPI1(u0m, p00, p10, w2, p40, w5);
+            VPM_VF4_BODY(d0, d1, d2, d3, d5, d6, u0m);
+            VPM_STORE(q - 13 * S, d0); VPM_STORE(q - 12 * S, d1);
+            VPM_STORE(q - 11 * S, d2); VPM_STORE(q - 10 * S, d3);
+            d0 = p00; d1 = p10; d2 = w2;
+            p00 = p40; p10 = w5;
+        }
+        VPM_BARRIER();
+        u1m = VPM_LOAD(q - 3 * S);
+        {
+            VPM_VEC w2 = VPM_LOAD(q + 9 * S), w5 = VPM_LOAD(q + 21 * S);
+            VPM_VF4_EPI1(u1m, p01, p11, w2, p41, w5);
+            VPM_VF4_BODY(d4, d5, d6, d7, u0m, u1m, d0);
+            VPM_STORE(q - 9 * S, d4); VPM_STORE(q - 8 * S, d5);
+            VPM_STORE(q - 7 * S, d6); VPM_STORE(q - 6 * S, d7);
+            d3 = p01; d4 = p11; d5 = w2;
+            p01 = p41; p11 = w5;
+        }
+        VPM_BARRIER();
+        u2m = VPM_LOAD(q - 2 * S);
+        {
+            VPM_VEC w2 = VPM_LOAD(q + 10 * S), w5 = VPM_LOAD(q + 22 * S);
+            VPM_VF4_EPI1(u2m, p02, p12, w2, p42, w5);
+            VPM_VF4_BODY(d8, u0m, u1m, u2m, d0, d3, d1);
+            VPM_STORE(q - 5 * S, d8);  VPM_STORE(q - 4 * S, u0m);
+            VPM_STORE(q - 3 * S, u1m); VPM_STORE(q - 2 * S, u2m);
+            d6 = p02; d7 = p12; d8 = w2;
+            p02 = p42; p12 = w5;
+        }
+        VPM_BARRIER();
+        {
+            VPM_VEC u3m = VPM_LOAD(q - 1 * S), w2 = VPM_LOAD(q + 11 * S), w5 = VPM_LOAD(q + 23 * S);
+            VPM_VF4_EPI1(u3m, p03, p13, w2, p43, w5);
+            VPM_VF4_BODY(u3m, d0, d3, d6, d1, d4, d2);
+            VPM_STORE(q - 1 * S, u3m); VPM_STORE(q + 0 * S, d0);
+            VPM_STORE(q + 1 * S, d3);  VPM_STORE(q + 2 * S, d6);
+            d0 = p03; d3 = d7; d6 = d5; d5 = d2; d2 = d4; d4 = p13; d7 = d8; d8 = w2;
+            p03 = p43; p13 = w5;
+        }
+        VPM_BARRIER();
+    }
+    /* Epilogue s1 = R - 1 + final 3 Pass-2 drain steps. */
+    q += 16 * S;
+    {
+        VPM_VEC u0m = VPM_LOAD(q - 4 * S), u1m, u2m;
+        {
+            VPM_VEC w2 = VPM_LOAD(q + 8 * S);
+            VPM_VF4_EPI2(u0m, p00, p10, w2);
+            VPM_VF4_BODY(d0, d1, d2, d3, d5, d6, u0m);
+            VPM_STORE(q - 13 * S, d0); VPM_STORE(q - 12 * S, d1);
+            VPM_STORE(q - 11 * S, d2); VPM_STORE(q - 10 * S, d3);
+            d0 = p00; d1 = p10; d2 = w2;
+        }
+        VPM_BARRIER();
+        u1m = VPM_LOAD(q - 3 * S);
+        {
+            VPM_VEC w2 = VPM_LOAD(q + 9 * S);
+            VPM_VF4_EPI2(u1m, p01, p11, w2);
+            VPM_VF4_BODY(d4, d5, d6, d7, u0m, u1m, d0);
+            VPM_STORE(q - 9 * S, d4); VPM_STORE(q - 8 * S, d5);
+            VPM_STORE(q - 7 * S, d6); VPM_STORE(q - 6 * S, d7);
+            d3 = p01; d4 = p11; d5 = w2;
+        }
+        VPM_BARRIER();
+        u2m = VPM_LOAD(q - 2 * S);
+        {
+            VPM_VEC w2 = VPM_LOAD(q + 10 * S);
+            VPM_VF4_EPI2(u2m, p02, p12, w2);
+            VPM_VF4_BODY(d8, u0m, u1m, u2m, d0, d3, d1);
+            VPM_STORE(q - 5 * S, d8);  VPM_STORE(q - 4 * S, u0m);
+            VPM_STORE(q - 3 * S, u1m); VPM_STORE(q - 2 * S, u2m);
+            d6 = p02; d7 = p12; d8 = w2;
+        }
+        VPM_BARRIER();
+        {
+            VPM_VEC u3m = VPM_LOAD(q - 1 * S), w2 = VPM_LOAD(q + 11 * S);
+            VPM_VF4_EPI2(u3m, p03, p13, w2);
+            VPM_VF4_BODY(u3m, d0, d3, d6, d1, d4, d2);
+            VPM_STORE(q - 1 * S, u3m); VPM_STORE(q + 0 * S, d0);
+            VPM_STORE(q + 1 * S, d3);  VPM_STORE(q + 2 * S, d6);
+            VPM_BARRIER();
+            VPM_VEC e12 = VPM_LOAD(q + 12 * S), e13 = VPM_LOAD(q + 13 * S), e14 = VPM_LOAD(q + 14 * S);
+            VPM_VF4_BODY(p03, d1, d4, d7, d2, d5, e12);
+            VPM_STORE(q + 3 * S, p03); VPM_STORE(q + 4 * S, d1);
+            VPM_STORE(q + 5 * S, d4);  VPM_STORE(q + 6 * S, d7);
+            VPM_VF4_EPI1(p13, d2, d5, d8, e12, e13);
+            VPM_STORE(q + 7 * S, p13); VPM_STORE(q + 8 * S, d2);
+            VPM_STORE(q + 9 * S, d5);  VPM_STORE(q + 10 * S, d8);
+            VPM_VF4_EPI2(w2, e12, e13, e14);
+            VPM_STORE(q + 11 * S, w2);  VPM_STORE(q + 12 * S, e12);
+            VPM_STORE(q + 13 * S, e13); VPM_STORE(q + 14 * S, e14);
+        }
+    }
+}
+#undef VPM_VF4_BODY
+#undef VPM_VF4_EPI1
+#undef VPM_VF4_EPI2
+#endif
+
 /* L1-tiled (s-outer, t-inner) streaming 4-way merge when stride is large and
  * working set exceeds L1D (> 32 KiB); uses register-carried vf4_4_reg inside L1. */
 #ifdef VPM_ENABLE_BLOCKED_F4
@@ -296,6 +514,13 @@ TTSORT_NOINLINE static void VPM_FN(vs16)(VPM_TY *x) {
 static void VPM_FN(vpm_merge4)(VPM_TY *x, long long m, long long stride) {
     if (m == 2) { VPM_FN(vm4_2)(x, stride); return; }
     if (m == 4) { VPM_FN(vm4_4)(x, stride); return; }
+#ifdef VPM_REGS_32
+    if (m >= 32 && stride == 1) {
+        VPM_FN(vpm_merge4)(x, m >> 4, 16);
+        VPM_FN(vf4x4_wave_reg)(x, m >> 2);
+        return;
+    }
+#endif
     VPM_FN(vpm_merge4)(x, m >> 2, stride << 2);
 #ifdef VPM_ENABLE_BLOCKED_F4
     VPM_FN(vf4_4_blk)(x, m, stride);
