@@ -5,7 +5,8 @@ CFLAGS  ?= -O3 -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -
 HDRS    := include/ttsort.h src/ttsort_internal.h src/ttsort_vpm.inc src/ttsort_merge.inc \
            src/ttsort_topk.inc src/ttsort_topk_vec.inc src/ttsort_compact.inc \
            src/ttsort_select.inc src/ttsort_kv.inc src/ttsort_16.inc src/ttsort_128.inc \
-           src/ttsort_pub_sort.inc src/ttsort_vec128.inc src/ttsort_vla_core.inc src/ttsort_vla.inc
+           src/ttsort_pub_sort.inc src/ttsort_vec128.inc src/ttsort_avx2_i64.inc \
+           src/ttsort_vla_core.inc src/ttsort_vla.inc
 UNAME_M := $(shell uname -m)
 UNAME_S := $(shell uname -s)
 TARGET_ARCH ?= $(UNAME_M)
@@ -59,7 +60,7 @@ SAN_OBJS     := $(addprefix build/san_,$(addsuffix .o,$(MODS)))
 NOALLOC_CFLAGS := $(CFLAGS) -DTTSORT_NO_MALLOC -DTTSORT_MAX_STACK_BYTES=4096 $(STACK_WARN)
 NOALLOC_OBJS := $(addprefix build/noalloc_,$(addsuffix .o,$(MODS)))
 
-.PHONY: all lib install test test-oob test-oom test-cov test-san test-noalloc test-ct verif bench bench-supercop bench-srr bench-all audit clean
+.PHONY: all lib install test test-oob test-oom test-cov test-san test-noalloc test-ct verif bench bench-supercop bench-srr bench-primitives bench-wasm bench-all audit audit-perf check-parity clean
 
 all: lib test audit
 
@@ -150,12 +151,26 @@ bench-supercop:
 bench-srr:
 	./bench/bench.sh --srr
 
+bench-primitives:
+	./bench/bench.sh --primitives
+
+bench-wasm:
+	./bench/bench.sh --wasm
+
 bench-all:
 	./bench/bench.sh --all
 
 audit: $(OBJS)
 	python3 scripts/audit_ct_binary.py --self-test
 	python3 scripts/audit_ct_binary.py $(OBJS)
+	python3 scripts/audit_perf_gates.py --self-test $(OBJS)
+
+audit-perf: $(OBJS)
+	python3 scripts/audit_perf_gates.py --self-test $(OBJS)
+
+check-parity:
+	python3 scripts/check_bench_parity.py --self-test
+	python3 scripts/check_bench_parity.py
 
 verif: $(OBJS)
 	python3 scripts/verify_binary_angr.py --arch all
