@@ -54,6 +54,28 @@ static void check_perm_i32(const int32_t *keys, const int32_t *sorted,
     free(seen);
 }
 
+static void check_perm_u32(const uint32_t *keys, const uint32_t *sorted,
+                           const uint64_t *idx, long long n, long long k, const char *ctx) {
+    uint8_t *seen = (uint8_t *)xmalloc((size_t)n, ctx);
+    memset(seen, 0, (size_t)n);
+    for (long long j = 0; j < k; j++) {
+        if (idx[j] >= (uint64_t)n || seen[idx[j]] || keys[idx[j]] != sorted[j]) fail(ctx);
+        seen[idx[j]] = 1;
+    }
+    free(seen);
+}
+
+static void check_perm_i64(const int64_t *keys, const int64_t *sorted,
+                           const uint64_t *idx, long long n, long long k, const char *ctx) {
+    uint8_t *seen = (uint8_t *)xmalloc((size_t)n, ctx);
+    memset(seen, 0, (size_t)n);
+    for (long long j = 0; j < k; j++) {
+        if (idx[j] >= (uint64_t)n || seen[idx[j]] || keys[idx[j]] != sorted[j]) fail(ctx);
+        seen[idx[j]] = 1;
+    }
+    free(seen);
+}
+
 static void check_perm_u64(const uint64_t *keys, const uint64_t *sorted,
                            const uint64_t *idx, long long n, long long k, const char *ctx) {
     uint8_t *seen = (uint8_t *)xmalloc((size_t)n, ctx);
@@ -382,6 +404,242 @@ static void check_oom_suite(void) {
 
         free(i32); free(ri32); free(oi32); free(v32); free(ov32);
         free(u64); free(ru64); free(ou64); free(v64); free(ov64); free(ov32_as64);
+    }
+
+    /* 4. Full zero-malloc caller-scratch sweep across all 17 scratch APIs at L2 sizes (k/n >= 4096). */
+    {
+        const long long k = 4096;
+        const long long ns[3] = { 4096, 4500, 9000 };
+        const long long nmax = 9000;
+
+        int32_t  *ki32 = (int32_t  *)xmalloc((size_t)nmax * sizeof *ki32, "setup scratch0");
+        int32_t  *ri32 = (int32_t  *)xmalloc((size_t)nmax * sizeof *ri32, "setup scratch0");
+        uint32_t *ku32 = (uint32_t *)xmalloc((size_t)nmax * sizeof *ku32, "setup scratch0");
+        uint32_t *ru32 = (uint32_t *)xmalloc((size_t)nmax * sizeof *ru32, "setup scratch0");
+        float    *kf32 = (float    *)xmalloc((size_t)nmax * sizeof *kf32, "setup scratch0");
+        float    *rf32 = (float    *)xmalloc((size_t)nmax * sizeof *rf32, "setup scratch0");
+        int64_t  *ki64 = (int64_t  *)xmalloc((size_t)nmax * sizeof *ki64, "setup scratch0");
+        int64_t  *ri64 = (int64_t  *)xmalloc((size_t)nmax * sizeof *ri64, "setup scratch0");
+        uint64_t *ku64 = (uint64_t *)xmalloc((size_t)nmax * sizeof *ku64, "setup scratch0");
+        uint64_t *ru64 = (uint64_t *)xmalloc((size_t)nmax * sizeof *ru64, "setup scratch0");
+        double   *kf64 = (double   *)xmalloc((size_t)nmax * sizeof *kf64, "setup scratch0");
+        double   *rf64 = (double   *)xmalloc((size_t)nmax * sizeof *rf64, "setup scratch0");
+        uint32_t *v32  = (uint32_t *)xmalloc((size_t)nmax * sizeof *v32,  "setup scratch0");
+        uint64_t *v64  = (uint64_t *)xmalloc((size_t)nmax * sizeof *v64,  "setup scratch0");
+
+        int32_t  *oi32 = (int32_t  *)xmalloc((size_t)k * sizeof *oi32, "setup scratch0");
+        float    *of32 = (float    *)xmalloc((size_t)k * sizeof *of32, "setup scratch0");
+        uint64_t *ou64 = (uint64_t *)xmalloc((size_t)k * sizeof *ou64, "setup scratch0");
+        double   *of64 = (double   *)xmalloc((size_t)k * sizeof *of64, "setup scratch0");
+        uint32_t *ov32 = (uint32_t *)xmalloc((size_t)k * sizeof *ov32, "setup scratch0");
+        uint64_t *ov64 = (uint64_t *)xmalloc((size_t)k * sizeof *ov64, "setup scratch0");
+        uint64_t *idx  = (uint64_t *)xmalloc((size_t)nmax * sizeof *idx, "setup scratch0");
+
+        size_t sc32_b = ttsort_topk_scratch_bytes(k, TTSORT_TOPK_KV_32_32_ELEM_BYTES);
+        size_t sc64_b = ttsort_topk_scratch_bytes(k, TTSORT_TOPK_KV_64_ELEM_BYTES);
+        size_t as32_b = ttsort_argsort_scratch_bytes(4500, sizeof(int32_t));
+        size_t as64_b = ttsort_argsort_scratch_bytes(4500, sizeof(int64_t));
+        size_t sc_cap = sc64_b > sc32_b ? sc64_b : sc32_b;
+        if (as64_b > sc_cap) sc_cap = as64_b;
+        void *sc = xmalloc(sc_cap, "setup scratch0");
+
+        for (long long i = 0; i < nmax; i++) {
+            uint64_t r = next_u64();
+            ki32[i] = (int32_t)r;
+            ku32[i] = (uint32_t)(r >> 16);
+            kf32[i] = (float)((int32_t)r % 10000) * 0.25f;
+            ki64[i] = (int64_t)r;
+            ku64[i] = r ^ 0x5a5a5a5a5a5a5a5aULL;
+            kf64[i] = (double)((int32_t)r % 10000) * 0.125;
+            v32[i]  = (uint32_t)i;
+            v64[i]  = (uint64_t)i;
+        }
+
+        for (int t = 0; t < 3; t++) {
+            long long n = ns[t];
+            memcpy(ri32, ki32, (size_t)n * sizeof *ri32); ttsort_int32(ri32, n);
+            memcpy(ru32, ku32, (size_t)n * sizeof *ru32); ttsort_uint32(ru32, n);
+            memcpy(rf32, kf32, (size_t)n * sizeof *rf32); ttsort_float32(rf32, n);
+            memcpy(ri64, ki64, (size_t)n * sizeof *ri64); ttsort_int64(ri64, n);
+            memcpy(ru64, ku64, (size_t)n * sizeof *ru64); ttsort_uint64(ru64, n);
+            memcpy(rf64, kf64, (size_t)n * sizeof *rf64); ttsort_float64(rf64, n);
+
+            long long before;
+
+            /* All 5 topk_kv_* */
+            before = oom_hits; oom_active = 1;
+            ttsort_topk_kv_i32_u32(ki32, v32, n, k, oi32, ov32, 0, sc, sc32_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("topk_kv_i32_u32 allocated despite caller scratch");
+            if (memcmp(oi32, ri32, (size_t)k * sizeof *oi32) != 0) fail("topk_kv_i32_u32 scratch keys");
+            for (long long j = 0; j < k; j++) idx[j] = (uint64_t)ov32[j];
+            check_perm_i32(ki32, ri32, idx, n, k, "topk_kv_i32_u32 scratch payloads");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_topk_kv_f32_u32(kf32, v32, n, k, of32, ov32, 1, sc, sc32_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("topk_kv_f32_u32 allocated despite caller scratch");
+            for (long long j = 0; j < k; j++) {
+                if (memcmp(&of32[j], &rf32[n - 1 - j], sizeof(float)) != 0) fail("topk_kv_f32_u32 scratch keys");
+                idx[j] = (uint64_t)ov32[j];
+            }
+            check_perm_f32(kf32, rf32, idx, n, k, 1, "topk_kv_f32_u32 scratch payloads");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_topk_kv_f32_u64(kf32, v64, n, k, of32, ov64, 0, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("topk_kv_f32_u64 allocated despite caller scratch");
+            if (memcmp(of32, rf32, (size_t)k * sizeof *of32) != 0) fail("topk_kv_f32_u64 scratch keys");
+            check_perm_f32(kf32, rf32, ov64, n, k, 0, "topk_kv_f32_u64 scratch payloads");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_topk_kv_u64_u64(ku64, v64, n, k, ou64, ov64, 0, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("topk_kv_u64_u64 allocated despite caller scratch");
+            if (memcmp(ou64, ru64, (size_t)k * sizeof *ou64) != 0) fail("topk_kv_u64_u64 scratch keys");
+            check_perm_u64(ku64, ru64, ov64, n, k, "topk_kv_u64_u64 scratch payloads");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_topk_kv_f64_u64(kf64, v64, n, k, of64, ov64, 1, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("topk_kv_f64_u64 allocated despite caller scratch");
+            for (long long j = 0; j < k; j++)
+                if (memcmp(&of64[j], &rf64[n - 1 - j], sizeof(double)) != 0) fail("topk_kv_f64_u64 scratch keys");
+            check_perm_f64(kf64, rf64, ov64, n, k, 1, "topk_kv_f64_u64 scratch payloads");
+
+            /* All 6 argtopk_* */
+            before = oom_hits; oom_active = 1;
+            ttsort_argtopk_i32(ki32, n, k, idx, 0, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("argtopk_i32 allocated despite caller scratch");
+            check_perm_i32(ki32, ri32, idx, n, k, "argtopk_i32 scratch");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_argtopk_u32(ku32, n, k, idx, 0, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("argtopk_u32 allocated despite caller scratch");
+            check_perm_u32(ku32, ru32, idx, n, k, "argtopk_u32 scratch");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_argtopk_f32(kf32, n, k, idx, 1, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("argtopk_f32 allocated despite caller scratch");
+            check_perm_f32(kf32, rf32, idx, n, k, 1, "argtopk_f32 scratch");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_argtopk_i64(ki64, n, k, idx, 0, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("argtopk_i64 allocated despite caller scratch");
+            check_perm_i64(ki64, ri64, idx, n, k, "argtopk_i64 scratch");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_argtopk_u64(ku64, n, k, idx, 0, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("argtopk_u64 allocated despite caller scratch");
+            check_perm_u64(ku64, ru64, idx, n, k, "argtopk_u64 scratch");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_argtopk_f64(kf64, n, k, idx, 0, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("argtopk_f64 allocated despite caller scratch");
+            check_perm_f64(kf64, rf64, idx, n, k, 0, "argtopk_f64 scratch");
+
+            /* All 6 argsort_* at n = 4096 (pow2) and n = 4500 (non-pow2) */
+            if (t < 2) {
+                before = oom_hits; oom_active = 1;
+                ttsort_argsort_i32(ki32, n, idx, 0, sc, as32_b);
+                oom_active = 0;
+                if (oom_hits != before) fail("argsort_i32 allocated despite caller scratch");
+                check_perm_i32(ki32, ri32, idx, n, n, "argsort_i32 scratch");
+
+                before = oom_hits; oom_active = 1;
+                ttsort_argsort_u32(ku32, n, idx, 0, sc, as32_b);
+                oom_active = 0;
+                if (oom_hits != before) fail("argsort_u32 allocated despite caller scratch");
+                check_perm_u32(ku32, ru32, idx, n, n, "argsort_u32 scratch");
+
+                before = oom_hits; oom_active = 1;
+                ttsort_argsort_f32(kf32, n, idx, 1, sc, as32_b);
+                oom_active = 0;
+                if (oom_hits != before) fail("argsort_f32 allocated despite caller scratch");
+                check_perm_f32(kf32, rf32, idx, n, n, 1, "argsort_f32 scratch");
+
+                before = oom_hits; oom_active = 1;
+                ttsort_argsort_i64(ki64, n, idx, 0, sc, as64_b);
+                oom_active = 0;
+                if (oom_hits != before) fail("argsort_i64 allocated despite caller scratch");
+                check_perm_i64(ki64, ri64, idx, n, n, "argsort_i64 scratch");
+
+                before = oom_hits; oom_active = 1;
+                ttsort_argsort_u64(ku64, n, idx, 0, sc, as64_b);
+                oom_active = 0;
+                if (oom_hits != before) fail("argsort_u64 allocated despite caller scratch");
+                check_perm_u64(ku64, ru64, idx, n, n, "argsort_u64 scratch");
+
+                before = oom_hits; oom_active = 1;
+                ttsort_argsort_f64(kf64, n, idx, 0, sc, as64_b);
+                oom_active = 0;
+                if (oom_hits != before) fail("argsort_f64 allocated despite caller scratch");
+                check_perm_f64(kf64, rf64, idx, n, n, 0, "argsort_f64 scratch");
+            }
+
+#ifdef TTSORT_ENABLE_SSE42
+            /* Direct SSE4.2 sweep on AVX2/AVX-512 hosts to exercise ttsort_vec128.inc L2 path. */
+            before = oom_hits; oom_active = 1;
+            ttsort_sse42_topk_kv_i32_u32(ki32, v32, n, k, oi32, ov32, 0, sc, sc32_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("sse42 topk_kv_i32_u32 allocated despite caller scratch");
+            if (memcmp(oi32, ri32, (size_t)k * sizeof *oi32) != 0) fail("sse42 topk_kv_i32_u32 scratch keys");
+            for (long long j = 0; j < k; j++) idx[j] = (uint64_t)ov32[j];
+            check_perm_i32(ki32, ri32, idx, n, k, "sse42 topk_kv_i32_u32 scratch payloads");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_sse42_topk_kv_f32_u32(kf32, v32, n, k, of32, ov32, 0, sc, sc32_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("sse42 topk_kv_f32_u32 allocated despite caller scratch");
+            if (memcmp(of32, rf32, (size_t)k * sizeof *of32) != 0) fail("sse42 topk_kv_f32_u32 scratch keys");
+
+            before = oom_hits; oom_active = 1;
+            ttsort_sse42_argtopk_i32(ki32, n, k, idx, 0, sc, sc64_b);
+            oom_active = 0;
+            if (oom_hits != before) fail("sse42 argtopk_i32 allocated despite caller scratch");
+            check_perm_i32(ki32, ri32, idx, n, k, "sse42 argtopk_i32 scratch");
+
+            if (t == 0) {
+                before = oom_hits; oom_active = 1;
+                ttsort_sse42_argsort_i32(ki32, n, idx, 0, sc, as32_b);
+                oom_active = 0;
+                if (oom_hits != before) fail("sse42 argsort_i32 allocated despite caller scratch");
+                check_perm_i32(ki32, ri32, idx, n, n, "sse42 argsort_i32 scratch");
+            }
+#endif
+            if (t == 0) {
+                before = oom_hits; oom_active = 1;
+                ttsort_portable_topk_kv_i32_u32(ki32, v32, n, k, oi32, ov32, 0, sc, sc32_b);
+                oom_active = 0;
+                if (oom_hits != before) fail("portable topk_kv_i32_u32 allocated despite caller scratch");
+                if (memcmp(oi32, ri32, (size_t)k * sizeof *oi32) != 0) fail("portable topk_kv_i32_u32 scratch keys");
+
+                before = oom_hits; oom_active = 1;
+                ttsort_portable_argtopk_i32(ki32, n, k, idx, 0, sc, sc64_b);
+                oom_active = 0;
+                if (oom_hits != before) fail("portable argtopk_i32 allocated despite caller scratch");
+                check_perm_i32(ki32, ri32, idx, n, k, "portable argtopk_i32 scratch");
+
+                before = oom_hits; oom_active = 1;
+                ttsort_portable_argsort_i32(ki32, n, idx, 0, sc, as32_b);
+                oom_active = 0;
+                if (oom_hits != before) fail("portable argsort_i32 allocated despite caller scratch");
+                check_perm_i32(ki32, ri32, idx, n, n, "portable argsort_i32 scratch");
+            }
+        }
+
+        free(sc); free(idx); free(ov64); free(ov32);
+        free(of64); free(ou64); free(of32); free(oi32);
+        free(v64); free(v32);
+        free(rf64); free(kf64); free(ru64); free(ku64);
+        free(ri64); free(ki64); free(rf32); free(kf32);
+        free(ru32); free(ku32); free(ri32); free(ki32);
     }
 }
 

@@ -1881,6 +1881,36 @@ static inline void V128_FN64(merge_pow2_asc_tk)(int64_t *p, long long n) { V128_
 #endif
 #include "ttsort_topk_vec.inc"
 
+#if !defined(TTSORT_NO_MALLOC) && TTSORT_MAX_STACK_BYTES >= 2048
+#if TTSORT_MAX_STACK_BYTES >= 16384
+#define V128_NOALLOC_MAX_N 2048
+#else
+#define V128_NOALLOC_MAX_N 256
+#endif
+
+static void V128_FN64(sort_pow2_noalloc)(int64_t *x, long long n, int down) {
+    if (n <= V128_NOALLOC_MAX_N) { V128_FN64(sort_pow2)(x, n, down); return; }
+    long long h = n >> 1;
+    V128_FN64(sort_pow2_noalloc)(x, h, !down);
+    V128_FN64(sort_pow2_noalloc)(x + h, h, down);
+    V128_FN64(V_pow2)(x, n, down);
+}
+
+static void V128_FN64(sort_int64_noalloc)(int64_t *x, long long n) {
+    if (n <= V128_NOALLOC_MAX_N) { V128_PUB(int64)(x, n); return; }
+    if (!(n & (n - 1))) { V128_FN64(sort_pow2_noalloc)(x, n, 0); return; }
+    long long q = 4;
+    while (q < n - q) q <<= 1;
+    V128_FN64(sort_pow2_noalloc)(x, q, 1);
+    V128_FN64(sort_int64_noalloc)(x + q, n - q);
+    V128_FN64(V_sort)(x, q, n);
+}
+
+#define V128_KV_SORT_INT64 V128_FN64(sort_int64_noalloc)
+#else
+#define V128_KV_SORT_INT64 V128_PUB(int64)
+#endif
+
 /* Native SIMD aux templates (e.g. NEON); pure-scalar backends share portable slots in dispatch. */
 #if V128_AUX_BACKEND != 1
 #define CMP_PFX       V128_B
@@ -1893,7 +1923,7 @@ static inline void V128_FN64(merge_pow2_asc_tk)(int64_t *p, long long n) { V128_
 
 #define KV_PFX        V128_B
 #define KV_BACKEND    V128_AUX_BACKEND
-#define KV_SORT_INT64 V128_PUB(int64)
+#define KV_SORT_INT64 V128_KV_SORT_INT64
 #include "ttsort_kv.inc"
 
 #define S16_PFX       V128_B
@@ -1907,7 +1937,7 @@ static inline void V128_FN64(merge_pow2_asc_tk)(int64_t *p, long long n) { V128_
 /* Only emit 32+32 packed topk_kv/argtopk (uses this backend's SIMD int64 sort). */
 #define KV_PFX        V128_B
 #define KV_BACKEND    1
-#define KV_SORT_INT64 V128_PUB(int64)
+#define KV_SORT_INT64 V128_KV_SORT_INT64
 #define KV_PK32_ONLY  1
 #include "ttsort_kv.inc"
 #endif
@@ -2041,6 +2071,8 @@ static inline void V128_FN64(merge_pow2_asc_tk)(int64_t *p, long long n) { V128_
 #undef KV_PFX
 #undef KV_BACKEND
 #undef KV_SORT_INT64
+#undef V128_NOALLOC_MAX_N
+#undef V128_KV_SORT_INT64
 #undef S16_PFX
 #undef S16_BACKEND
 #undef S128_PFX

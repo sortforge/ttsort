@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(ttsort
-    VERSION 0.1.0
+    VERSION 0.2.0
     DESCRIPTION "Fast, formally verified constant-time SIMD sort"
     HOMEPAGE_URL "https://github.com/sortforge/ttsort"
     LANGUAGES C
@@ -11,7 +11,12 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(TTSORT_NO_MALLOC "Disable heap allocations (use O(1)-space / caller-scratch paths)" OFF)
 set(TTSORT_MAX_STACK_BYTES "" CACHE STRING "Optional cap on internal stack scratch bytes")
-option(TTSORT_BUILD_TESTS "Build ttsort tests" ON)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(TTSORT_IS_TOP_LEVEL ON)
+else()
+    set(TTSORT_IS_TOP_LEVEL OFF)
+endif()
+option(TTSORT_BUILD_TESTS "Build ttsort tests" ${TTSORT_IS_TOP_LEVEL})
 
 add_library(ttsort
     src/ttsort_dispatch.c
@@ -21,15 +26,17 @@ add_library(ttsort::ttsort ALIAS ttsort)
 
 set_target_properties(ttsort PROPERTIES
     VERSION "${PROJECT_VERSION}"
-    SOVERSION "${PROJECT_VERSION_MAJOR}"
+    SOVERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}"
     C_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
 )
 
+include(GNUInstallDirs)
+
 target_include_directories(ttsort
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
@@ -47,7 +54,12 @@ if(NOT "${TTSORT_MAX_STACK_BYTES}" STREQUAL "")
 endif()
 
 if(NOT MSVC)
-    target_compile_options(ttsort PRIVATE -fno-strict-aliasing -fvisibility=hidden)
+    # Enforce optimization for Debug and unspecified build types so branchless CT codegen holds.
+    target_compile_options(ttsort PRIVATE
+        -fno-strict-aliasing
+        -fvisibility=hidden
+        $<$<OR:$<CONFIG:Debug>,$<CONFIG:>>:-O2>
+    )
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
@@ -111,7 +123,6 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^wasm")
     endif()
 endif()
 
-include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
@@ -129,7 +140,7 @@ configure_file(ttsort.pc.in "${CMAKE_CURRENT_BINARY_DIR}/ttsort.pc" @ONLY)
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/ttsortConfigVersion.cmake"
     VERSION "${PROJECT_VERSION}"
-    COMPATIBILITY SameMajorVersion
+    COMPATIBILITY SameMinorVersion
 )
 
 install(TARGETS ttsort EXPORT ttsortTargets

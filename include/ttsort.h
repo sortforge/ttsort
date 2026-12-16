@@ -1,5 +1,5 @@
 /*
- * ttsort.h - Fast, formally verified constant-time SIMD sort (v0.1.0).
+ * ttsort.h - Fast, formally verified constant-time SIMD sort (v0.2.0).
  * https://github.com/sortforge/ttsort
  */
 #ifndef TTSORT_H
@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #define TTSORT_VERSION_MAJOR 0
-#define TTSORT_VERSION_MINOR 1
+#define TTSORT_VERSION_MINOR 2
 #define TTSORT_VERSION_PATCH 0
 
 #ifndef TTSORT_API

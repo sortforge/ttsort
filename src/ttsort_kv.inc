@@ -10,7 +10,7 @@
  * - Constant-time read-only argsort (i32/u32/f32/i64/u64/f64) with scratch support.
  *
  * Required macros before #include:
- *   KV_PFX         - symbol prefix (avx512, avx2, neon, portable)
+ *   KV_PFX         - symbol prefix (avx512, avx2, neon, sse42, wasm128, portable)
  *   KV_BACKEND     - 1 (portable), 2 (avx2), 3 (avx512), 4 (neon), 5 (sse42), 6 (wasm128)
  *   KV_SORT_INT64  - backend's ttsort_<B>_int64 function
  */

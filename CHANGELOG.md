@@ -1,15 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-16
 
-- Constant-time SIMD backends for x86-64 SSE4.2 (`src/ttsort_sse42.c`), WebAssembly SIMD128 (`src/ttsort_wasm128.c`), vector-length-agnostic ARM SVE (`src/ttsort_sve.c`), and vector-length-agnostic RISC-V RVV 1.0 (`src/ttsort_rvv.c`), unifying ARM64 NEON (`src/ttsort_neon.c`) onto the shared 128-bit template (`src/ttsort_vec128.inc`) with 32-register leaves enabled for NEON and WebAssembly SIMD128, and enabling L1-blocked 4-way periodic merges across both 128-bit and VLA backends.
-- Native SIMD auxiliary kernels (`int16`/`uint16`, `int128`/`uint128`, `select`/`median`, `compact`, `kv`/`topk_kv`/`argtopk`/`argsort`) unlocked for x86-64 SSE4.2 and WebAssembly SIMD128, plus vector-length-agnostic `int16`/`uint16` and `select` for ARM SVE and `int16`/`uint16`, `select`, and `compact` for RISC-V RVV 1.0.
-- Shared public type-flip and recursive tail-sort driver (`src/ttsort_pub_sort.inc`) across AVX-512, AVX2, 128-bit, and VLA backends, unified 32/64-bit VLA core (`src/ttsort_vla_core.inc`), and SUPERCOP exporter support (`scripts/export_supercop.sh`) for `ttsortsse42`, `ttsortsve` (with runtime power-of-2 VL guard and NEON fallback), and `ttsortrvv` (with runtime power-of-2 VL guard and portable fallback).
-- Unit-stride in-place VLA tile transpose (`zip1`/`zip2` + vector cycle permutation, zero scatter/strided stores) and register-resident `2W`/`4W` leaves in `src/ttsort_vla.inc`, verified in Lean 4 (`proofs/VpmSort/VlaTranspose.lean`).
-- Deduplicated float top-k drivers in `src/ttsort_topk_vec.inc` (2x instantiation per backend instead of 4x), shared scalar-identical vtable slots via `src/ttsort_dispatch.c` (with ARM SVE delegating auxiliary operations to NEON when enabled), compacted `src/ttsort_kv.inc`, and hardened AVX-512 key-value register barriers against EVEX secret-masked memory loads.
-- Runtime CPU dispatch updated for SSE4.2, ARM SVE (with per-thread power-of-2 vector-length guard and NEON fallback), RISC-V RVV 1.0 (`riscv_hwprobe` / `AT_HWCAP`), WebAssembly SIMD128, and direct `cpuid`/`xgetbv` detection on x86-64.
-- Disassembly auditor (`scripts/audit_ct_binary.py`) extended for ARM SVE, RISC-V RVV, WebAssembly (`wasm-objdump`), and AVX-512 secret-masked memory operands.
-- Zig package (`build.zig`, `build.zig.zon`, `zig/ttsort.zig`) exposing the C static library and a zero-overhead Zig module (`sort`, `sortDesc`, `topk`, `topkLargest`, `select`, `median`, `compact`).
+- feat: add SSE4.2, SVE, RVV 1.0, and WASM SIMD128 backends
+- feat: add Zig package with full C API parity
+- feat: add direct cpuid/xgetbv, SVE VL, and RVV runtime dispatch
+- feat: extend Rust Backend enum and tighten no_std bindings
+- perf: add recursive ORCompact and spill-free 4-bit select
+- perf: optimize AVX2 int64, AVX-512 L2 merge, and 128-bit kernels
+- perf: add 128-bit SVE/NEON hybrid dispatch and unit-stride VLA transpose
+- fix: eliminate AVX-512 secret spills and masked key-value ops
+- test: add OOM fault injection, coverage gates, and Z3 binary proofs
+- ci: enforce x86-64 CT allowlist, perf gates, and benchmark parity
+- build: harden CMake 0.x packaging and upgrade SUPERCOP exports
+- build: bump shared-library SONAME from 0 to 0.2
+- docs: refresh 7-platform benchmark results and charts
 
 ## 0.1.0 - 2026-12-12
 

@@ -428,7 +428,7 @@ jobs:
           python3 scripts/audit_ct_binary.py --self-test
           if [ "${{ matrix.target }}" = "sve" ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
-            make -j$(nproc) TARGET_ARCH=aarch64 CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar build/libttsort.a build/test_ttsort
+            make -j$(nproc) TARGET_ARCH=aarch64 CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar build/libttsort.a build/test_ttsort build/test_oom
             OBJDUMP=aarch64-linux-gnu-objdump python3 scripts/audit_ct_binary.py build/ttsort_*.o
             for spec in \
               "sve:max,sve=on,sve128=on,sve256=off,sve512=off" \
@@ -439,9 +439,11 @@ jobs:
               want="${spec%%:*}"; cpu="${spec#*:}"
               TTSORT_SKIP_DUDECT=1 check_backend "$want" qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu "$cpu" ./build/test_ttsort
             done
+            qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu "max,sve=on,sve256=on,sve512=off" ./build/test_oom
+            qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu "cortex-a72" ./build/test_oom
           elif [ "${{ matrix.target }}" = "rvv" ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
-            make -j$(nproc) TARGET_ARCH=riscv64 CC=riscv64-linux-gnu-gcc AR=riscv64-linux-gnu-ar build/libttsort.a build/test_ttsort
+            make -j$(nproc) TARGET_ARCH=riscv64 CC=riscv64-linux-gnu-gcc AR=riscv64-linux-gnu-ar build/libttsort.a build/test_ttsort build/test_oom
             OBJDUMP=riscv64-linux-gnu-objdump python3 scripts/audit_ct_binary.py build/ttsort_*.o
             for spec in \
               "rvv:max,v=true,vlen=128" \
@@ -451,6 +453,7 @@ jobs:
               want="${spec%%:*}"; cpu="${spec#*:}"
               TTSORT_SKIP_DUDECT=1 check_backend "$want" qemu-riscv64 -L /usr/riscv64-linux-gnu -cpu "$cpu" ./build/test_ttsort
             done
+            qemu-riscv64 -L /usr/riscv64-linux-gnu -cpu "max,v=true,vlen=256" ./build/test_oom
           else
             sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends wabt
             curl -sSfL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-x86_64-linux.tar.gz | tar -xz -C /tmp
