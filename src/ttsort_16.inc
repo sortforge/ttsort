@@ -555,11 +555,360 @@ TTSORT_NOINLINE static void S16_FN(s16_v_pow2)(int16_t *x, long long n, int down
     }
 }
 
+#if (S16_BACKEND == 2 || S16_BACKEND == 3) && (!defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096)
+#define S16_HAS_VPM    1
+#define S16_VPM_MM(a, b) S16_FN(s16_mm)(&(a), &(b))
+#define VPM_PFX        S16_FN(vpm)
+#define VPM_TY         int16_t
+#define VPM_VEC        S16_VEC
+#define VPM_LOAD       S16_LD
+#define VPM_STORE      S16_ST
+#define VPM_MM         S16_VPM_MM
+#define VPM_REV(v)     (v)
+#define VPM_LANES      S16_LANES
+#define VPM_NO_REVERSE 1
+#if S16_BACKEND == 3
+#define VPM_REGS_32           1
+#define VPM_ENABLE_BLOCKED_F4 1
+#define S16_LOG2_LANES        5
+#else
+#define S16_LOG2_LANES        4
+#endif
+#include "ttsort_vpm.inc"
+
+#if S16_BACKEND == 2
+S16_AINLINE __m256i S16_FN(s16_rev4_256)(__m256i v) {
+    return _mm256_shufflelo_epi16(_mm256_shufflehi_epi16(v, 0x1B), 0x1B);
+}
+S16_AINLINE __m256i S16_FN(s16_bstep256_1)(__m256i v) {
+    __m256i p = S16_FN(s16_swap1_256)(v);
+    return _mm256_blend_epi16(_mm256_min_epi16(v, p), _mm256_max_epi16(v, p), 0xAA);
+}
+S16_AINLINE __m256i S16_FN(s16_bstep256_2)(__m256i v) {
+    __m256i p = _mm256_shuffle_epi32(v, 0xB1);
+    return S16_FN(s16_bstep256_1)(_mm256_blend_epi16(_mm256_min_epi16(v, p), _mm256_max_epi16(v, p), 0xCC));
+}
+S16_AINLINE __m256i S16_FN(s16_bstep256_4)(__m256i v) {
+    __m256i p = _mm256_shuffle_epi32(v, 0x4E);
+    return S16_FN(s16_bstep256_2)(_mm256_blend_epi16(_mm256_min_epi16(v, p), _mm256_max_epi16(v, p), 0xF0));
+}
+S16_AINLINE void S16_FN(s16_lane_r1)(__m256i *vk, __m256i *vm) {
+    __m256i a = *vk, vp = S16_FN(s16_swap1_256)(*vm);
+    __m256i lo = _mm256_min_epi16(a, vp), hi = _mm256_max_epi16(a, vp);
+    *vk = _mm256_blend_epi16(lo, hi, 0xAA);
+    *vm = S16_FN(s16_swap1_256)(_mm256_blend_epi16(hi, lo, 0xAA));
+}
+S16_AINLINE void S16_FN(s16_lane_r2)(__m256i *vk, __m256i *vm) {
+    __m256i a = *vk, vp = S16_FN(s16_rev4_256)(*vm);
+    __m256i lo = _mm256_min_epi16(a, vp), hi = _mm256_max_epi16(a, vp);
+    *vk = S16_FN(s16_bstep256_1)(_mm256_blend_epi16(lo, hi, 0xCC));
+    *vm = S16_FN(s16_bstep256_1)(S16_FN(s16_rev4_256)(_mm256_blend_epi16(hi, lo, 0xCC)));
+}
+S16_AINLINE void S16_FN(s16_lane_r4)(__m256i *vk, __m256i *vm) {
+    const __m256i rev8_b = _mm256_setr_epi8(
+        14,15,12,13,10,11,8,9,6,7,4,5,2,3,0,1, 14,15,12,13,10,11,8,9,6,7,4,5,2,3,0,1);
+    __m256i a = *vk, vp = _mm256_shuffle_epi8(*vm, rev8_b);
+    __m256i lo = _mm256_min_epi16(a, vp), hi = _mm256_max_epi16(a, vp);
+    *vk = S16_FN(s16_bstep256_2)(_mm256_blend_epi16(lo, hi, 0xF0));
+    *vm = S16_FN(s16_bstep256_2)(_mm256_shuffle_epi8(_mm256_blend_epi16(hi, lo, 0xF0), rev8_b));
+}
+S16_AINLINE void S16_FN(s16_lane_r8)(__m256i *vk, __m256i *vm) {
+    const __m256i rev8_b = _mm256_setr_epi8(
+        14,15,12,13,10,11,8,9,6,7,4,5,2,3,0,1, 14,15,12,13,10,11,8,9,6,7,4,5,2,3,0,1);
+    __m256i a = *vk, vp = _mm256_shuffle_epi8(_mm256_permute2x128_si256(*vm, *vm, 0x01), rev8_b);
+    __m256i lo = _mm256_min_epi16(a, vp), hi = _mm256_max_epi16(a, vp);
+    __m256i nm_r = _mm256_permute2x128_si256(hi, lo, 0x30);
+    *vk = S16_FN(s16_bstep256_4)(_mm256_permute2x128_si256(lo, hi, 0x30));
+    *vm = S16_FN(s16_bstep256_4)(_mm256_shuffle_epi8(_mm256_permute2x128_si256(nm_r, nm_r, 0x01), rev8_b));
+}
+TTSORT_NOINLINE static void S16_FN(s16_vmerge8_transpose_out)(const int16_t *src, int16_t *out,
+                                                              long long M_tot, long long rb, int down) {
+    __m256i r0 = S16_LD(src + 0),  r1 = S16_LD(src + 16), r2 = S16_LD(src + 32),  r3 = S16_LD(src + 48);
+    __m256i r4 = S16_LD(src + 64), r5 = S16_LD(src + 80), r6 = S16_LD(src + 96),  r7 = S16_LD(src + 112);
+    TTSORT_VPM_MM8(S16_VPM_MM, r0, r1, r2, r3, r4, r5, r6, r7);
+    __m256i t0 = _mm256_unpacklo_epi16(r0, r1), t1 = _mm256_unpackhi_epi16(r0, r1);
+    __m256i t2 = _mm256_unpacklo_epi16(r2, r3), t3 = _mm256_unpackhi_epi16(r2, r3);
+    __m256i t4 = _mm256_unpacklo_epi16(r4, r5), t5 = _mm256_unpackhi_epi16(r4, r5);
+    __m256i t6 = _mm256_unpacklo_epi16(r6, r7), t7 = _mm256_unpackhi_epi16(r6, r7);
+    __m256i u0 = _mm256_unpacklo_epi32(t0, t2), u1 = _mm256_unpackhi_epi32(t0, t2);
+    __m256i u2 = _mm256_unpacklo_epi32(t1, t3), u3 = _mm256_unpackhi_epi32(t1, t3);
+    __m256i u4 = _mm256_unpacklo_epi32(t4, t6), u5 = _mm256_unpackhi_epi32(t4, t6);
+    __m256i u6 = _mm256_unpacklo_epi32(t5, t7), u7 = _mm256_unpackhi_epi32(t5, t7);
+    r0 = _mm256_unpacklo_epi64(u0, u4); r1 = _mm256_unpackhi_epi64(u0, u4);
+    r2 = _mm256_unpacklo_epi64(u1, u5); r3 = _mm256_unpackhi_epi64(u1, u5);
+    r4 = _mm256_unpacklo_epi64(u2, u6); r5 = _mm256_unpackhi_epi64(u2, u6);
+    r6 = _mm256_unpacklo_epi64(u3, u7); r7 = _mm256_unpackhi_epi64(u3, u7);
+    if (!down) {
+#define S16_ST_UP(j, rv) do { \
+    _mm_storeu_si128((__m128i *)(out + (j) * M_tot + rb),       _mm256_castsi256_si128(rv)); \
+    _mm_storeu_si128((__m128i *)(out + (8 + (j)) * M_tot + rb), _mm256_extracti128_si256((rv), 1)); \
+} while (0)
+        S16_ST_UP(0, r0); S16_ST_UP(1, r1); S16_ST_UP(2, r2); S16_ST_UP(3, r3);
+        S16_ST_UP(4, r4); S16_ST_UP(5, r5); S16_ST_UP(6, r6); S16_ST_UP(7, r7);
+#undef S16_ST_UP
+    } else {
+        const __m128i rev8 = _mm_setr_epi8(14,15,12,13,10,11,8,9,6,7,4,5,2,3,0,1);
+        long long dr = M_tot - 8 - rb;
+#define S16_ST_DN(j, rv) do { \
+    _mm_storeu_si128((__m128i *)(out + (15 - (j)) * M_tot + dr), _mm_shuffle_epi8(_mm256_castsi256_si128(rv), rev8)); \
+    _mm_storeu_si128((__m128i *)(out + (7 - (j)) * M_tot + dr),  _mm_shuffle_epi8(_mm256_extracti128_si256((rv), 1), rev8)); \
+} while (0)
+        S16_ST_DN(0, r0); S16_ST_DN(1, r1); S16_ST_DN(2, r2); S16_ST_DN(3, r3);
+        S16_ST_DN(4, r4); S16_ST_DN(5, r5); S16_ST_DN(6, r6); S16_ST_DN(7, r7);
+#undef S16_ST_DN
+    }
+}
+#else /* S16_BACKEND == 3 */
+S16_AINLINE __m512i S16_FN(s16_rev4_512)(__m512i v) {
+    return _mm512_shufflelo_epi16(_mm512_shufflehi_epi16(v, 0x1B), 0x1B);
+}
+S16_AINLINE __m512i S16_FN(s16_bstep512_1)(__m512i v) {
+    S16_FN(s16_lane_step)(&v, _mm512_rol_epi32(v, 16), 0xAAAAAAAAu);
+    return v;
+}
+S16_AINLINE __m512i S16_FN(s16_bstep512_2)(__m512i v) {
+    S16_FN(s16_lane_step)(&v, _mm512_shuffle_epi32(v, (_MM_PERM_ENUM)0xB1), 0xCCCCCCCCu);
+    return S16_FN(s16_bstep512_1)(v);
+}
+S16_AINLINE __m512i S16_FN(s16_bstep512_4)(__m512i v) {
+    S16_FN(s16_lane_step)(&v, _mm512_shuffle_epi32(v, (_MM_PERM_ENUM)0x4E), 0xF0F0F0F0u);
+    return S16_FN(s16_bstep512_2)(v);
+}
+S16_AINLINE __m512i S16_FN(s16_bstep512_8)(__m512i v) {
+    S16_FN(s16_lane_step)(&v, _mm512_shuffle_i64x2(v, v, 0xB1), 0xFF00FF00u);
+    return S16_FN(s16_bstep512_4)(v);
+}
+S16_AINLINE void S16_FN(s16_lane_r1)(__m512i *vk, __m512i *vm) {
+    __m512i a = *vk, vp = _mm512_rol_epi32(*vm, 16);
+    __m512i lo = _mm512_min_epi16(a, vp), hi = _mm512_max_epi16(a, vp);
+    *vk = _mm512_mask_mov_epi16(lo, 0xAAAAAAAAu, hi);
+    *vm = _mm512_rol_epi32(_mm512_mask_mov_epi16(hi, 0xAAAAAAAAu, lo), 16);
+}
+S16_AINLINE void S16_FN(s16_lane_r2)(__m512i *vk, __m512i *vm) {
+    __m512i a = *vk, vp = S16_FN(s16_rev4_512)(*vm);
+    __m512i lo = _mm512_min_epi16(a, vp), hi = _mm512_max_epi16(a, vp);
+    *vk = S16_FN(s16_bstep512_1)(_mm512_mask_mov_epi16(lo, 0xCCCCCCCCu, hi));
+    *vm = S16_FN(s16_bstep512_1)(S16_FN(s16_rev4_512)(_mm512_mask_mov_epi16(hi, 0xCCCCCCCCu, lo)));
+}
+S16_AINLINE void S16_FN(s16_lane_r4)(__m512i *vk, __m512i *vm) {
+    const __m512i rev8_b = _mm512_broadcast_i32x4(_mm_setr_epi8(14,15,12,13,10,11,8,9,6,7,4,5,2,3,0,1));
+    __m512i a = *vk, vp = _mm512_shuffle_epi8(*vm, rev8_b);
+    __m512i lo = _mm512_min_epi16(a, vp), hi = _mm512_max_epi16(a, vp);
+    *vk = S16_FN(s16_bstep512_2)(_mm512_mask_mov_epi16(lo, 0xF0F0F0F0u, hi));
+    *vm = S16_FN(s16_bstep512_2)(_mm512_shuffle_epi8(_mm512_mask_mov_epi16(hi, 0xF0F0F0F0u, lo), rev8_b));
+}
+S16_AINLINE void S16_FN(s16_lane_r8)(__m512i *vk, __m512i *vm) {
+    const __m512i p8 = _mm512_setr_epi32(
+        0x000e000f, 0x000c000d, 0x000a000b, 0x00080009, 0x00060007, 0x00040005, 0x00020003, 0x00000001,
+        0x001e001f, 0x001c001d, 0x001a001b, 0x00180019, 0x00160017, 0x00140015, 0x00120013, 0x00100011);
+    __m512i a = *vk, vp = _mm512_permutexvar_epi16(p8, *vm);
+    __m512i lo = _mm512_min_epi16(a, vp), hi = _mm512_max_epi16(a, vp);
+    *vk = S16_FN(s16_bstep512_4)(_mm512_mask_mov_epi16(lo, 0xFF00FF00u, hi));
+    *vm = S16_FN(s16_bstep512_4)(_mm512_permutexvar_epi16(p8, _mm512_mask_mov_epi16(hi, 0xFF00FF00u, lo)));
+}
+S16_AINLINE void S16_FN(s16_lane_r16)(__m512i *vk, __m512i *vm) {
+    const __m512i p16 = _mm512_setr_epi32(
+        0x001e001f, 0x001c001d, 0x001a001b, 0x00180019, 0x00160017, 0x00140015, 0x00120013, 0x00100011,
+        0x000e000f, 0x000c000d, 0x000a000b, 0x00080009, 0x00060007, 0x00040005, 0x00020003, 0x00000001);
+    __m512i a = *vk, vp = _mm512_permutexvar_epi16(p16, *vm);
+    __m512i lo = _mm512_min_epi16(a, vp), hi = _mm512_max_epi16(a, vp);
+    *vk = S16_FN(s16_bstep512_8)(_mm512_mask_mov_epi16(lo, 0xFFFF0000u, hi));
+    *vm = S16_FN(s16_bstep512_8)(_mm512_permutexvar_epi16(p16, _mm512_mask_mov_epi16(hi, 0xFFFF0000u, lo)));
+}
+TTSORT_NOINLINE static void S16_FN(s16_vmerge8_transpose_out)(const int16_t *src, int16_t *out,
+                                                              long long M_tot, long long rb, int down) {
+    __m512i r0 = S16_LD(src + 0),   r1 = S16_LD(src + 32),  r2 = S16_LD(src + 64),  r3 = S16_LD(src + 96);
+    __m512i r4 = S16_LD(src + 128), r5 = S16_LD(src + 160), r6 = S16_LD(src + 192), r7 = S16_LD(src + 224);
+    TTSORT_VPM_MM8(S16_VPM_MM, r0, r1, r2, r3, r4, r5, r6, r7);
+    __m512i t0 = _mm512_unpacklo_epi16(r0, r1), t1 = _mm512_unpackhi_epi16(r0, r1);
+    __m512i t2 = _mm512_unpacklo_epi16(r2, r3), t3 = _mm512_unpackhi_epi16(r2, r3);
+    __m512i t4 = _mm512_unpacklo_epi16(r4, r5), t5 = _mm512_unpackhi_epi16(r4, r5);
+    __m512i t6 = _mm512_unpacklo_epi16(r6, r7), t7 = _mm512_unpackhi_epi16(r6, r7);
+    __m512i u0 = _mm512_unpacklo_epi32(t0, t2), u1 = _mm512_unpackhi_epi32(t0, t2);
+    __m512i u2 = _mm512_unpacklo_epi32(t1, t3), u3 = _mm512_unpackhi_epi32(t1, t3);
+    __m512i u4 = _mm512_unpacklo_epi32(t4, t6), u5 = _mm512_unpackhi_epi32(t4, t6);
+    __m512i u6 = _mm512_unpacklo_epi32(t5, t7), u7 = _mm512_unpackhi_epi32(t5, t7);
+    r0 = _mm512_unpacklo_epi64(u0, u4); r1 = _mm512_unpackhi_epi64(u0, u4);
+    r2 = _mm512_unpacklo_epi64(u1, u5); r3 = _mm512_unpackhi_epi64(u1, u5);
+    r4 = _mm512_unpacklo_epi64(u2, u6); r5 = _mm512_unpackhi_epi64(u2, u6);
+    r6 = _mm512_unpacklo_epi64(u3, u7); r7 = _mm512_unpackhi_epi64(u3, u7);
+    if (!down) {
+#define S16_ST_UP(j, rv) do { \
+    _mm_storeu_si128((__m128i *)(out + (0 + (j)) * M_tot + rb),  _mm512_castsi512_si128(rv)); \
+    _mm_storeu_si128((__m128i *)(out + (8 + (j)) * M_tot + rb),  _mm512_extracti32x4_epi32((rv), 1)); \
+    _mm_storeu_si128((__m128i *)(out + (16 + (j)) * M_tot + rb), _mm512_extracti32x4_epi32((rv), 2)); \
+    _mm_storeu_si128((__m128i *)(out + (24 + (j)) * M_tot + rb), _mm512_extracti32x4_epi32((rv), 3)); \
+} while (0)
+        S16_ST_UP(0, r0); S16_ST_UP(1, r1); S16_ST_UP(2, r2); S16_ST_UP(3, r3);
+        S16_ST_UP(4, r4); S16_ST_UP(5, r5); S16_ST_UP(6, r6); S16_ST_UP(7, r7);
+#undef S16_ST_UP
+    } else {
+        const __m128i rev8 = _mm_setr_epi8(14,15,12,13,10,11,8,9,6,7,4,5,2,3,0,1);
+        long long dr = M_tot - 8 - rb;
+#define S16_ST_DN(j, rv) do { \
+    _mm_storeu_si128((__m128i *)(out + (31 - (j)) * M_tot + dr), _mm_shuffle_epi8(_mm512_castsi512_si128(rv), rev8)); \
+    _mm_storeu_si128((__m128i *)(out + (23 - (j)) * M_tot + dr), _mm_shuffle_epi8(_mm512_extracti32x4_epi32((rv), 1), rev8)); \
+    _mm_storeu_si128((__m128i *)(out + (15 - (j)) * M_tot + dr), _mm_shuffle_epi8(_mm512_extracti32x4_epi32((rv), 2), rev8)); \
+    _mm_storeu_si128((__m128i *)(out + (7 - (j)) * M_tot + dr),  _mm_shuffle_epi8(_mm512_extracti32x4_epi32((rv), 3), rev8)); \
+} while (0)
+        S16_ST_DN(0, r0); S16_ST_DN(1, r1); S16_ST_DN(2, r2); S16_ST_DN(3, r3);
+        S16_ST_DN(4, r4); S16_ST_DN(5, r5); S16_ST_DN(6, r6); S16_ST_DN(7, r7);
+#undef S16_ST_DN
+    }
+}
+#endif
+
+static void S16_FN(s16_vmerge_transpose)(int16_t *tmp, int16_t *out, long long M,
+                                         long long M_tot, long long rb, int down) {
+    if (M == 8) { S16_FN(s16_vmerge8_transpose_out)(tmp, out, M_tot, rb, down); return; }
+    long long s8 = 8 * (long long)(S16_LANES);
+    if (M == 16) {
+        for (long long i = 0; i < s8; i += S16_LANES) {
+            S16_VEC a = S16_LD(tmp + i), b = S16_LD(tmp + s8 + i);
+            S16_VPM_MM(a, b);
+            S16_ST(tmp + i, a); S16_ST(tmp + s8 + i, b);
+        }
+        S16_FN(s16_vmerge8_transpose_out)(tmp, out, M_tot, rb, down);
+        S16_FN(s16_vmerge8_transpose_out)(tmp + s8, out, M_tot, rb + 8, down);
+        return;
+    }
+    if (M == 32) {
+        for (long long i = 0; i < s8; i += S16_LANES) {
+            S16_VEC a0 = S16_LD(tmp + i),          a1 = S16_LD(tmp + s8 + i);
+            S16_VEC a2 = S16_LD(tmp + 2 * s8 + i), a3 = S16_LD(tmp + 3 * s8 + i);
+            TTSORT_VPM_MM4(S16_VPM_MM, a0, a1, a2, a3);
+            S16_ST(tmp + i, a0);          S16_ST(tmp + s8 + i, a1);
+            S16_ST(tmp + 2 * s8 + i, a2); S16_ST(tmp + 3 * s8 + i, a3);
+        }
+        for (int i = 0; i < 4; i++) S16_FN(s16_vmerge8_transpose_out)(tmp + s8 * i, out, M_tot, rb + 8 * i, down);
+        return;
+    }
+    long long P = M >> 3, p = P * S16_LANES;
+    for (long long i = 0; i < p; i += S16_LANES) {
+        S16_VEC x0 = S16_LD(tmp + i),         x1 = S16_LD(tmp + p + i);
+        S16_VEC x2 = S16_LD(tmp + 2 * p + i), x3 = S16_LD(tmp + 3 * p + i);
+        S16_VEC x4 = S16_LD(tmp + 4 * p + i), x5 = S16_LD(tmp + 5 * p + i);
+        S16_VEC x6 = S16_LD(tmp + 6 * p + i), x7 = S16_LD(tmp + 7 * p + i);
+        TTSORT_VPM_MM8(S16_VPM_MM, x0, x1, x2, x3, x4, x5, x6, x7);
+        S16_ST(tmp + i, x0);         S16_ST(tmp + p + i, x1);
+        S16_ST(tmp + 2 * p + i, x2); S16_ST(tmp + 3 * p + i, x3);
+        S16_ST(tmp + 4 * p + i, x4); S16_ST(tmp + 5 * p + i, x5);
+        S16_ST(tmp + 6 * p + i, x6); S16_ST(tmp + 7 * p + i, x7);
+    }
+    for (int i = 0; i < 8; i++) S16_FN(s16_vmerge_transpose)(tmp + p * i, out, P, M_tot, rb + P * i, down);
+}
+
+#define S16_R1(a, b) S16_FN(s16_lane_r1)(&(a), &(b))
+#define S16_R2(a, b) S16_FN(s16_lane_r2)(&(a), &(b))
+#define S16_R4(a, b) S16_FN(s16_lane_r4)(&(a), &(b))
+#define S16_R8(a, b) S16_FN(s16_lane_r8)(&(a), &(b))
+TTSORT_DEF_VPM_R_1ST2(S16_FN(s16_r1_1st2), int16_t, S16_VEC, S16_LANES, S16_LD, S16_ST, S16_VPM_MM, S16_R1)
+TTSORT_DEF_VPM_R_1ST2(S16_FN(s16_r2_1st2), int16_t, S16_VEC, S16_LANES, S16_LD, S16_ST, S16_VPM_MM, S16_R2)
+TTSORT_DEF_VPM_R_1ST2(S16_FN(s16_r4_1st2), int16_t, S16_VEC, S16_LANES, S16_LD, S16_ST, S16_VPM_MM, S16_R4)
+TTSORT_DEF_VPM_R_1ST2(S16_FN(s16_r8_1st2), int16_t, S16_VEC, S16_LANES, S16_LD, S16_ST, S16_VPM_MM, S16_R8)
+TTSORT_DEF_VPM_R_2ST4(S16_FN(s16_r1_2st4), int16_t, S16_VEC, S16_LANES, S16_LD, S16_ST, S16_VPM_MM, S16_R1)
+TTSORT_DEF_VPM_R_2ST4(S16_FN(s16_r2_2st4), int16_t, S16_VEC, S16_LANES, S16_LD, S16_ST, S16_VPM_MM, S16_R2)
+TTSORT_DEF_VPM_R_2ST4(S16_FN(s16_r4_2st4), int16_t, S16_VEC, S16_LANES, S16_LD, S16_ST, S16_VPM_MM, S16_R4)
+TTSORT_DEF_VPM_R_2ST4(S16_FN(s16_r8_2st4), int16_t, S16_VEC, S16_LANES, S16_LD, S16_ST, S16_VPM_MM, S16_R8)
+#if S16_BACKEND == 3
+#define S16_R16(a, b) S16_FN(s16_lane_r16)(&(a), &(b))
+TTSORT_DEF_VPM_R_1ST2(S16_FN(s16_r16_1st2), int16_t, S16_VEC, S16_LANES, S16_LD, S16_ST, S16_VPM_MM, S16_R16)
+TTSORT_DEF_VPM_R_2ST4(S16_FN(s16_r16_2st4), int16_t, S16_VEC, S16_LANES, S16_LD, S16_ST, S16_VPM_MM, S16_R16)
+#endif
+
+TTSORT_NOINLINE static void S16_FN(s16_vpm_finish_buf)(int16_t *x, int16_t *tmp, long long M, int down) {
+    S16_FN(vpm_vpm_vsort)(x, M);
+#if S16_BACKEND == 3
+    if (M == 8) {
+#define S16_R8_LOOP(dst, LFN) do { \
+    for (int k = 0; k < 4; k++) { \
+        S16_VEC vk = S16_LD(x + S16_LANES * k), vm = S16_LD(x + S16_LANES * (7 - k)); \
+        LFN(&vk, &vm); \
+        S16_ST((dst) + S16_LANES * k, vk); S16_ST((dst) + S16_LANES * (7 - k), vm); \
+    } \
+} while (0)
+        S16_R8_LOOP(x,   S16_FN(s16_lane_r1));  S16_FN(vpm_vmerge_8)(x);
+        S16_R8_LOOP(x,   S16_FN(s16_lane_r2));  S16_FN(vpm_vmerge_8)(x);
+        S16_R8_LOOP(x,   S16_FN(s16_lane_r4));  S16_FN(vpm_vmerge_8)(x);
+        S16_R8_LOOP(x,   S16_FN(s16_lane_r8));  S16_FN(vpm_vmerge_8)(x);
+        S16_R8_LOOP(tmp, S16_FN(s16_lane_r16));
+#undef S16_R8_LOOP
+        S16_FN(s16_vmerge8_transpose_out)(tmp, x, 8, 0, down);
+        return;
+    }
+#endif
+    if (M == 16) {
+        long long h = 8 * (long long)(S16_LANES);
+        S16_FN(s16_r1_1st2)(x, x, 16); S16_FN(vpm_vmerge_8)(x); S16_FN(vpm_vmerge_8)(x + h);
+        S16_FN(s16_r2_1st2)(x, x, 16); S16_FN(vpm_vmerge_8)(x); S16_FN(vpm_vmerge_8)(x + h);
+        S16_FN(s16_r4_1st2)(x, x, 16); S16_FN(vpm_vmerge_8)(x); S16_FN(vpm_vmerge_8)(x + h);
+#if S16_BACKEND == 3
+        S16_FN(s16_r8_1st2)(x, x, 16); S16_FN(vpm_vmerge_8)(x); S16_FN(vpm_vmerge_8)(x + h);
+        S16_FN(s16_r16_1st2)(x, tmp, 16);
+#else
+        S16_FN(s16_r8_1st2)(x, tmp, 16);
+#endif
+        S16_FN(s16_vmerge8_transpose_out)(tmp,     x, 16, 0, down);
+        S16_FN(s16_vmerge8_transpose_out)(tmp + h, x, 16, 8, down);
+        return;
+    }
+    long long Q = M >> 2, q = Q * (long long)(S16_LANES);
+    S16_FN(s16_r1_2st4)(x, x, M); for (int i = 0; i < 4; i++) S16_FN(vpm_vmerge_up)(x + i * q, Q);
+    S16_FN(s16_r2_2st4)(x, x, M); for (int i = 0; i < 4; i++) S16_FN(vpm_vmerge_up)(x + i * q, Q);
+    S16_FN(s16_r4_2st4)(x, x, M); for (int i = 0; i < 4; i++) S16_FN(vpm_vmerge_up)(x + i * q, Q);
+#if S16_BACKEND == 3
+    S16_FN(s16_r8_2st4)(x, x, M); for (int i = 0; i < 4; i++) S16_FN(vpm_vmerge_up)(x + i * q, Q);
+    S16_FN(s16_r16_2st4)(x, tmp, M);
+#else
+    S16_FN(s16_r8_2st4)(x, tmp, M);
+#endif
+    for (int i = 0; i < 4; i++) S16_FN(s16_vmerge_transpose)(tmp + i * q, x, Q, M, i * Q, down);
+}
+
+#if TTSORT_MAX_STACK_BYTES >= 4096
+TTSORT_NOINLINE static void S16_FN(s16_vpm_leaf_small)(int16_t *x, long long n, int down) {
+    TTSORT_ALIGN64 int16_t tmp[2048];
+    S16_FN(s16_vpm_finish_buf)(x, tmp, n >> S16_LOG2_LANES, down);
+    ttsort_secure_zero(tmp, (size_t)n * sizeof *tmp);
+}
+#endif
+#if TTSORT_MAX_STACK_BYTES >= 32768
+TTSORT_NOINLINE static void S16_FN(s16_vpm_leaf_l1)(int16_t *x, long long n, int down) {
+    TTSORT_ALIGN64 int16_t tmp[16384];
+    S16_FN(s16_vpm_finish_buf)(x, tmp, n >> S16_LOG2_LANES, down);
+    ttsort_secure_zero(tmp, (size_t)n * sizeof *tmp);
+}
+#endif
+#ifndef TTSORT_NO_MALLOC
+TTSORT_NOINLINE static int S16_FN(s16_vpm_leaf_l2)(int16_t *x, long long n, int down) {
+    int16_t *tmp = (int16_t *)ttsort_alloc(n, sizeof(int16_t));
+    if (!tmp) return 0;
+    S16_FN(s16_vpm_finish_buf)(x, tmp, n >> S16_LOG2_LANES, down);
+    ttsort_free_zero(tmp, (size_t)n * sizeof(int16_t));
+    return 1;
+}
+#endif
+
+static int S16_FN(s16_vpm_sort_pow2)(int16_t *x, long long n, int down) {
+    if (n < 256) return 0;
+#if TTSORT_MAX_STACK_BYTES >= 4096
+    if (n <= 2048) { S16_FN(s16_vpm_leaf_small)(x, n, down); return 1; }
+#endif
+#if TTSORT_MAX_STACK_BYTES >= 32768
+    if (n <= 16384) { S16_FN(s16_vpm_leaf_l1)(x, n, down); return 1; }
+#endif
+#ifndef TTSORT_NO_MALLOC
+    if (n <= 524288) return S16_FN(s16_vpm_leaf_l2)(x, n, down);
+#endif
+    return 0;
+}
+#endif /* (AVX2 || AVX-512) && (!NO_MALLOC || MAX_STACK >= 4096) */
+
 TTSORT_NOINLINE static void S16_FN(s16_sort_pow2)(int16_t *x, long long n, int down) {
     long long W = S16_LANES;
     if (n <= 1) return;
-#ifdef S16_VPM_SORT_POW2_HOOK
-    if (S16_VPM_SORT_POW2_HOOK(x, n, down)) return;
+#ifdef S16_HAS_VPM
+    if (S16_FN(s16_vpm_sort_pow2)(x, n, down)) return;
 #endif
     if (n < W) {
 #if S16_BACKEND == 3 && defined(__AVX2__)
@@ -681,8 +1030,28 @@ void S16_FN(uint16_down)(uint16_t *x, long long n) {
 #ifdef S16_ST
 #undef S16_ST
 #endif
-#ifdef S16_VPM_SORT_POW2_HOOK
-#undef S16_VPM_SORT_POW2_HOOK
+#ifdef S16_HAS_VPM
+#undef S16_HAS_VPM
+#undef S16_VPM_MM
+#undef S16_LOG2_LANES
+#undef S16_R1
+#undef S16_R2
+#undef S16_R4
+#undef S16_R8
+#ifdef S16_R16
+#undef S16_R16
+#endif
+#undef VPM_PFX
+#undef VPM_TY
+#undef VPM_VEC
+#undef VPM_LOAD
+#undef VPM_STORE
+#undef VPM_MM
+#undef VPM_REV
+#undef VPM_LANES
+#undef VPM_NO_REVERSE
+#undef VPM_REGS_32
+#undef VPM_ENABLE_BLOCKED_F4
 #endif
 #undef S16_PFX
 #undef S16_BACKEND

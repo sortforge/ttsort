@@ -555,4 +555,44 @@ TTSORT_INTERNAL int ttsort_rvv_is_pow2_vl(void);
 TTSORT_DECL_BACKEND(wasm128);
 #endif
 
+/* Shared VPM-Sort vertical merge & round-fusion generators (zero codegen overhead). */
+#define TTSORT_VPM_MM4(MM, a0, a1, a2, a3) do { \
+    MM(a0, a2); MM(a1, a3); MM(a0, a1); MM(a2, a3); \
+} while (0)
+
+#define TTSORT_VPM_MM8(MM, x0, x1, x2, x3, x4, x5, x6, x7) do { \
+    MM(x0, x4); MM(x1, x5); MM(x2, x6); MM(x3, x7); \
+    MM(x0, x2); MM(x1, x3); MM(x4, x6); MM(x5, x7); \
+    MM(x0, x1); MM(x2, x3); MM(x4, x5); MM(x6, x7); \
+} while (0)
+
+#define TTSORT_DEF_VPM_R_1ST2(NAME, TY, VEC, LANES, LD, ST, MM, R_MACRO) \
+TTSORT_NOINLINE static void NAME(TY *src, TY *dst, long long M) { \
+    long long H = M >> 1, h = H * (long long)(LANES); \
+    for (long long i = 0; i < (H >> 1); i++) { \
+        long long o1 = i * (long long)(LANES), o2 = (H - 1 - i) * (long long)(LANES); \
+        VEC a0 = LD(src + o1), b1 = LD(src + h + o2); R_MACRO(a0, b1); \
+        VEC b0 = LD(src + o2), a1 = LD(src + h + o1); R_MACRO(b0, a1); \
+        MM(a0, a1); MM(b0, b1); \
+        ST(dst + o1, a0); ST(dst + h + o1, a1); \
+        ST(dst + o2, b0); ST(dst + h + o2, b1); \
+    } \
+}
+
+#define TTSORT_DEF_VPM_R_2ST4(NAME, TY, VEC, LANES, LD, ST, MM, R_MACRO) \
+TTSORT_NOINLINE static void NAME(TY *src, TY *dst, long long M) { \
+    long long Q = M >> 2, q = Q * (long long)(LANES); \
+    for (long long i = 0; i < (Q >> 1); i++) { \
+        long long o1 = i * (long long)(LANES), o2 = (Q - 1 - i) * (long long)(LANES); \
+        VEC a0 = LD(src + 0*q + o1), b3 = LD(src + 3*q + o2); R_MACRO(a0, b3); \
+        VEC a1 = LD(src + 1*q + o1), b2 = LD(src + 2*q + o2); R_MACRO(a1, b2); \
+        VEC b0 = LD(src + 0*q + o2), a3 = LD(src + 3*q + o1); R_MACRO(b0, a3); \
+        VEC b1 = LD(src + 1*q + o2), a2 = LD(src + 2*q + o1); R_MACRO(b1, a2); \
+        TTSORT_VPM_MM4(MM, a0, a1, a2, a3); \
+        ST(dst + 0*q + o1, a0); ST(dst + 1*q + o1, a1); ST(dst + 2*q + o1, a2); ST(dst + 3*q + o1, a3); \
+        TTSORT_VPM_MM4(MM, b0, b1, b2, b3); \
+        ST(dst + 0*q + o2, b0); ST(dst + 1*q + o2, b1); ST(dst + 2*q + o2, b2); ST(dst + 3*q + o2, b3); \
+    } \
+}
+
 #endif /* TTSORT_INTERNAL_H */

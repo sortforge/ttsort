@@ -321,9 +321,7 @@ static void VPM_FN(vmerge_8)(VPM_TY *x) {
     VPM_VEC x2 = VPM_LOAD(x + 2 * VPM_LANES), x3 = VPM_LOAD(x + 3 * VPM_LANES);
     VPM_VEC x4 = VPM_LOAD(x + 4 * VPM_LANES), x5 = VPM_LOAD(x + 5 * VPM_LANES);
     VPM_VEC x6 = VPM_LOAD(x + 6 * VPM_LANES), x7 = VPM_LOAD(x + 7 * VPM_LANES);
-    VPM_MM(x0, x4); VPM_MM(x1, x5); VPM_MM(x2, x6); VPM_MM(x3, x7);
-    VPM_MM(x0, x2); VPM_MM(x1, x3); VPM_MM(x4, x6); VPM_MM(x5, x7);
-    VPM_MM(x0, x1); VPM_MM(x2, x3); VPM_MM(x4, x5); VPM_MM(x6, x7);
+    TTSORT_VPM_MM8(VPM_MM, x0, x1, x2, x3, x4, x5, x6, x7);
     VPM_STORE(x + 0 * VPM_LANES, x0); VPM_STORE(x + 1 * VPM_LANES, x1);
     VPM_STORE(x + 2 * VPM_LANES, x2); VPM_STORE(x + 3 * VPM_LANES, x3);
     VPM_STORE(x + 4 * VPM_LANES, x4); VPM_STORE(x + 5 * VPM_LANES, x5);
@@ -379,7 +377,7 @@ static void VPM_FN(vmerge_up)(VPM_TY *x, long long M) {
         for (long long i = 0; i < S16; i += VPM_LANES) {
             VPM_VEC a0 = VPM_LOAD(x + i),           a1 = VPM_LOAD(x + S16 + i);
             VPM_VEC a2 = VPM_LOAD(x + 2 * S16 + i), a3 = VPM_LOAD(x + 3 * S16 + i);
-            VPM_MM(a0, a2); VPM_MM(a1, a3); VPM_MM(a0, a1); VPM_MM(a2, a3);
+            TTSORT_VPM_MM4(VPM_MM, a0, a1, a2, a3);
             VPM_STORE(x + i, a0);           VPM_STORE(x + S16 + i, a1);
             VPM_STORE(x + 2 * S16 + i, a2); VPM_STORE(x + 3 * S16 + i, a3);
         }
@@ -424,7 +422,7 @@ static void VPM_FN(vmerge_up)(VPM_TY *x, long long M) {
         for (long long i = 0; i < q; i += VPM_LANES) {
             VPM_VEC a0 = VPM_LOAD(x + i),         a1 = VPM_LOAD(x + q + i);
             VPM_VEC a2 = VPM_LOAD(x + 2 * q + i), a3 = VPM_LOAD(x + 3 * q + i);
-            VPM_MM(a0, a2); VPM_MM(a1, a3); VPM_MM(a0, a1); VPM_MM(a2, a3);
+            TTSORT_VPM_MM4(VPM_MM, a0, a1, a2, a3);
             VPM_STORE(x + i, a0);         VPM_STORE(x + q + i, a1);
             VPM_STORE(x + 2 * q + i, a2); VPM_STORE(x + 3 * q + i, a3);
         }
@@ -447,7 +445,7 @@ static void VPM_FN(vmerge_up)(VPM_TY *x, long long M) {
         for (long long i = 0; i < S8; i += VPM_LANES) {
             VPM_VEC a0 = VPM_LOAD(x + i),          a1 = VPM_LOAD(x + S8 + i);
             VPM_VEC a2 = VPM_LOAD(x + 2 * S8 + i), a3 = VPM_LOAD(x + 3 * S8 + i);
-            VPM_MM(a0, a2); VPM_MM(a1, a3); VPM_MM(a0, a1); VPM_MM(a2, a3);
+            TTSORT_VPM_MM4(VPM_MM, a0, a1, a2, a3);
             VPM_STORE(x + i, a0);          VPM_STORE(x + S8 + i, a1);
             VPM_STORE(x + 2 * S8 + i, a2); VPM_STORE(x + 3 * S8 + i, a3);
         }
@@ -461,9 +459,7 @@ static void VPM_FN(vmerge_up)(VPM_TY *x, long long M) {
         VPM_VEC x2 = VPM_LOAD(x + 2 * p + i), x3 = VPM_LOAD(x + 3 * p + i);
         VPM_VEC x4 = VPM_LOAD(x + 4 * p + i), x5 = VPM_LOAD(x + 5 * p + i);
         VPM_VEC x6 = VPM_LOAD(x + 6 * p + i), x7 = VPM_LOAD(x + 7 * p + i);
-        VPM_MM(x0, x4); VPM_MM(x1, x5); VPM_MM(x2, x6); VPM_MM(x3, x7);
-        VPM_MM(x0, x2); VPM_MM(x1, x3); VPM_MM(x4, x6); VPM_MM(x5, x7);
-        VPM_MM(x0, x1); VPM_MM(x2, x3); VPM_MM(x4, x5); VPM_MM(x6, x7);
+        TTSORT_VPM_MM8(VPM_MM, x0, x1, x2, x3, x4, x5, x6, x7);
         VPM_STORE(x + i, x0);         VPM_STORE(x + p + i, x1);
         VPM_STORE(x + 2 * p + i, x2); VPM_STORE(x + 3 * p + i, x3);
         VPM_STORE(x + 4 * p + i, x4); VPM_STORE(x + 5 * p + i, x5);

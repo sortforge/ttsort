@@ -185,11 +185,8 @@ TTSORT_NOINLINE static void I64_FN(sort_16to32)(int64_t *x, long long n) {
     STORE(x+12,v5); STORE(x+8,v1); STORE(x+4,v4); STORE(x+0,v0);
 }
 
-#define I64_VMERGE8_MM(x0, x1, x2, x3, x4, x5, x6, x7) do { \
-    I64_MM((x0), (x4)); I64_MM((x1), (x5)); I64_MM((x2), (x6)); I64_MM((x3), (x7)); \
-    I64_MM((x0), (x2)); I64_MM((x1), (x3)); I64_MM((x4), (x6)); I64_MM((x5), (x7)); \
-    I64_MM((x0), (x1)); I64_MM((x2), (x3)); I64_MM((x4), (x5)); I64_MM((x6), (x7)); \
-} while (0)
+#define I64_VMERGE8_MM(x0, x1, x2, x3, x4, x5, x6, x7) \
+    TTSORT_VPM_MM8(I64_MM, (x0), (x1), (x2), (x3), (x4), (x5), (x6), (x7))
 
 TTSORT_NOINLINE static void I64_FN(leaf_64)(int64_t *x, int down) {
     TTSORT_ALIGN64 int64_t tmp[64];
@@ -367,41 +364,10 @@ static void I64_FN(vmerge_transpose)(int64_t *tmp, int64_t *out, long long M, lo
 }
 #endif
 
-#define DEF_I64_R_1ST2(NAME, R_MACRO) \
-TTSORT_NOINLINE static void NAME(int64_t *src, int64_t *dst, long long M) { \
-    long long H = M >> 1, h = H * 4; \
-    for (long long i = 0; i < (H >> 1); i++) { \
-        long long o1 = i * 4, o2 = (H - 1 - i) * 4; \
-        __m256i a0 = LOAD(src + o1), b1 = LOAD(src + h + o2); R_MACRO(a0, b1); \
-        __m256i b0 = LOAD(src + o2), a1 = LOAD(src + h + o1); R_MACRO(b0, a1); \
-        I64_MM(a0, a1); I64_MM(b0, b1); \
-        STORE(dst + o1, a0); STORE(dst + h + o1, a1); \
-        STORE(dst + o2, b0); STORE(dst + h + o2, b1); \
-    } \
-}
-
-#define DEF_I64_R_2ST4(NAME, R_MACRO) \
-TTSORT_NOINLINE static void NAME(int64_t *src, int64_t *dst, long long M) { \
-    long long Q = M >> 2, q = Q * 4; \
-    for (long long i = 0; i < (Q >> 1); i++) { \
-        long long o1 = i * 4, o2 = (Q - 1 - i) * 4; \
-        __m256i a0 = LOAD(src + 0*q + o1), b3 = LOAD(src + 3*q + o2); R_MACRO(a0, b3); \
-        __m256i a1 = LOAD(src + 1*q + o1), b2 = LOAD(src + 2*q + o2); R_MACRO(a1, b2); \
-        __m256i b0 = LOAD(src + 0*q + o2), a3 = LOAD(src + 3*q + o1); R_MACRO(b0, a3); \
-        __m256i b1 = LOAD(src + 1*q + o2), a2 = LOAD(src + 2*q + o1); R_MACRO(b1, a2); \
-        I64_MM(a0, a2); I64_MM(a1, a3); I64_MM(a0, a1); I64_MM(a2, a3); \
-        STORE(dst + 0*q + o1, a0); STORE(dst + 1*q + o1, a1); STORE(dst + 2*q + o1, a2); STORE(dst + 3*q + o1, a3); \
-        I64_MM(b0, b2); I64_MM(b1, b3); I64_MM(b0, b1); I64_MM(b2, b3); \
-        STORE(dst + 0*q + o2, b0); STORE(dst + 1*q + o2, b1); STORE(dst + 2*q + o2, b2); STORE(dst + 3*q + o2, b3); \
-    } \
-}
-
-DEF_I64_R_1ST2(I64_FN(r1_1st2), I64_R1)
-DEF_I64_R_1ST2(I64_FN(r2_1st2), I64_R2)
-DEF_I64_R_2ST4(I64_FN(r1_2st4), I64_R1)
-DEF_I64_R_2ST4(I64_FN(r2_2st4), I64_R2)
-#undef DEF_I64_R_1ST2
-#undef DEF_I64_R_2ST4
+TTSORT_DEF_VPM_R_1ST2(I64_FN(r1_1st2), int64_t, __m256i, 4, LOAD, STORE, I64_MM, I64_R1)
+TTSORT_DEF_VPM_R_1ST2(I64_FN(r2_1st2), int64_t, __m256i, 4, LOAD, STORE, I64_MM, I64_R2)
+TTSORT_DEF_VPM_R_2ST4(I64_FN(r1_2st4), int64_t, __m256i, 4, LOAD, STORE, I64_MM, I64_R1)
+TTSORT_DEF_VPM_R_2ST4(I64_FN(r2_2st4), int64_t, __m256i, 4, LOAD, STORE, I64_MM, I64_R2)
 #endif /* I64_HAS_VPM */
 
 #if TTSORT_MAX_STACK_BYTES >= 4096
