@@ -61,7 +61,7 @@ SAN_OBJS     := $(addprefix build/san_,$(addsuffix .o,$(MODS)))
 NOALLOC_CFLAGS := $(CFLAGS) -DTTSORT_NO_MALLOC -DTTSORT_MAX_STACK_BYTES=4096 $(STACK_WARN)
 NOALLOC_OBJS := $(addprefix build/noalloc_,$(addsuffix .o,$(MODS)))
 
-.PHONY: all lib install test test-oob test-oom test-cov test-san test-noalloc test-ct verif bench bench-supercop bench-srr bench-primitives bench-wasm bench-all audit audit-perf check-parity clean
+.PHONY: all lib install test test-oob test-oom test-cov test-san test-noalloc test-ct test-supercop verif bench bench-supercop bench-srr bench-primitives bench-wasm bench-all audit audit-perf check-parity clean
 
 all: lib test audit
 
@@ -143,6 +143,8 @@ test-ct: build/test_ct_valgrind build/test_ct_valgrind_noalloc
 	valgrind --error-exitcode=1 --track-origins=yes ./build/test_ct_valgrind
 	valgrind --error-exitcode=1 --track-origins=yes ./build/test_ct_valgrind_noalloc
 
+test-supercop:
+	python3 scripts/test_supercop.py --cc $(CC)
 
 bench: build/bench_ttsort
 	./build/bench_ttsort
