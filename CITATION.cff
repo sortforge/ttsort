@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "ttsort: Fast, formally verified constant-time SIMD sort"
+title: "ttsort: Constant-time SIMD sorting, selection, and compaction"
 message: "If you use ttsort in academic work or benchmarks, please cite it as below."
 type: software
 version: 0.2.0

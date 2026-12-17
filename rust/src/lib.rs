@@ -1,21 +1,20 @@
-//! Fast, formally verified constant-time SIMD sort.
+//! Constant-time SIMD sorting, selection, and compaction.
 //!
 //! Dispatches at runtime across AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, RISC-V RVV 1.0,
 //! WebAssembly SIMD128, and portable C99.
 //!
 //! # Security model
 //!
-//! - Element values, keys, payload values, and compaction marks are treated as secret; array
-//!   lengths `n`, top-k counts `k`, and record sizes `elem_bytes` are public.
-//! - Floating-point operations follow IEEE-754 total order
-//!   (`-NaN < -inf < -0.0 < +0.0 < +inf < +NaN`). Tie-breaking on equal keys in
-//!   [`sort_kv`], [`topk_kv`], [`argtopk`], and [`argsort`] is unstable; [`compact`] is stable.
-//! - The default `alloc` feature enables C heap allocation (`malloc`/`free`) for large `topk`,
-//!   `topk_kv`, `argtopk`, and `argsort` scratch buffers. Disable it (`default-features = false`)
-//!   for heap-free `no_std` builds (`TTSORT_NO_MALLOC`), and pass caller-owned scratch sized with
-//!   [`topk_kv_scratch_bytes`], [`argtopk_scratch_bytes`], or [`argsort_scratch_bytes`] to avoid
-//!   O(1)-space fallbacks (`O(n*k)` for `topk_kv`/`argtopk`, `O(n^2)` for `argsort`). Undersized
-//!   scratch falls back to heap allocation (with `alloc`) or the in-place path (without `alloc`).
+//! - Element values, keys, payload values, and compaction marks are secret. Array lengths,
+//!   top-k counts, and record sizes are public.
+//! - Floating-point order follows IEEE-754 totalOrder. Equal-key tie-breaking in [`sort_kv`],
+//!   [`topk_kv`], [`argtopk`], and [`argsort`] is unstable; [`compact`] is stable.
+//! - The default `alloc` feature allows heap allocation for large scratch buffers in `topk`,
+//!   `topk_kv`, `argtopk`, and `argsort`.
+//! - Disable `alloc` with `default-features = false` for heap-free `no_std` builds. Pass scratch
+//!   sized with [`topk_kv_scratch_bytes`], [`argtopk_scratch_bytes`], or
+//!   [`argsort_scratch_bytes`] to avoid in-place fallbacks. Undersized scratch falls back to the
+//!   heap when `alloc` is enabled, or in-place otherwise.
 //!
 //! # Examples
 //!

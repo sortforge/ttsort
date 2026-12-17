@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(ttsort
     VERSION 0.2.0
-    DESCRIPTION "Fast, formally verified constant-time SIMD sort"
+    DESCRIPTION "Constant-time SIMD sorting, selection, and compaction"
     HOMEPAGE_URL "https://github.com/sortforge/ttsort"
     LANGUAGES C
 )

@@ -1,8 +1,8 @@
 /*
- * In-Place Constant-Time SIMD 16-bit Sort Template (int16 / uint16, up / down).
+ * Constant-time SIMD 16-bit sort template (int16 / uint16, up / down).
  *
- * O(1) stack, zero malloc, 100% SIMD for all N across AVX-512BW (32 lanes),
- * AVX2 (16 lanes), NEON / SSE4.2 / WASM128 (8 lanes), SVE / RVV (VLA), and portable C99.
+ * Supports AVX-512BW (32 lanes), AVX2 (16 lanes), NEON / SSE4.2 / WASM128
+ * (8 lanes), SVE / RVV (VLA), and portable C99.
  *
  * Required macros before #include:
  *   S16_PFX      - symbol prefix (avx512, avx2, neon, sse42, wasm128, sve, rvv, portable)

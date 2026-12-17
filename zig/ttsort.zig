@@ -1,15 +1,14 @@
-//! Zero-overhead Zig bindings for ttsort (constant-time SIMD sort).
+//! Zig bindings for ttsort.
 //!
 //! Dispatches at runtime across AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, RISC-V RVV 1.0,
 //! WebAssembly SIMD128, and portable C99.
 //!
 //! Security model:
-//! - Element values, keys, payload values, and compaction marks are secret; array lengths `n`,
-//!   top-k counts `k`, and record sizes `elem_bytes` are public.
-//! - Floating-point operations follow IEEE-754 totalOrder
-//!   (-NaN < -Inf < -0.0 < +0.0 < +Inf < +NaN).
-//! - Tie-breaking on equal keys in `sortKv`, `topkKv`, `argtopk`, and `argsort` is unstable;
-//!   `compact` and `compactBytes` are stable.
+//! - Element values, keys, payload values, and compaction marks are secret.
+//! - Array lengths, top-k counts, and record sizes are public.
+//! - Floats follow IEEE 754 totalOrder.
+//! - Tie-breaking on equal keys is unstable in sortKv, topkKv, argtopk, and argsort.
+//!   compact and compactBytes are stable.
 //! - Input, output, and scratch slices must not overlap.
 
 const std = @import("std");
@@ -597,8 +596,8 @@ fn topkKvImpl(
     return .{ .keys = out_keys[0..k], .vals = out_vals[0..k] };
 }
 
-/// Constant-time top-k smallest key-value selection (ascending), returning the written prefixes.
-/// Optional `scratch` (sized via `topkKvScratchBytes`) avoids heap allocation and is wiped before returning.
+/// Constant-time top-k smallest key-value selection in ascending order.
+/// Optional scratch sized via topkKvScratchBytes avoids heap allocation and is wiped on return.
 pub fn topkKv(
     comptime K: type,
     comptime V: type,
@@ -611,8 +610,8 @@ pub fn topkKv(
     return topkKvImpl(K, V, keys, vals, out_keys, out_vals, false, scratch);
 }
 
-/// Constant-time top-k largest key-value selection (descending), returning the written prefixes.
-/// Optional `scratch` (sized via `topkKvScratchBytes`) avoids heap allocation and is wiped before returning.
+/// Constant-time top-k largest key-value selection in descending order.
+/// Optional scratch sized via topkKvScratchBytes avoids heap allocation and is wiped on return.
 pub fn topkKvLargest(
     comptime K: type,
     comptime V: type,
@@ -668,14 +667,14 @@ fn argtopkImpl(
     return out_idx[0..k];
 }
 
-/// Fused constant-time argtopk: writes indices (`0..keys.len`) of the smallest elements
-/// in ascending key order into `out_idx` and returns the written prefix.
+/// Constant-time argtopk. Writes the indices of the smallest elements in ascending key order
+/// into out_idx and returns the written prefix.
 pub fn argtopk(comptime T: type, keys: []const T, out_idx: []u64, scratch: ?[]u8) []u64 {
     return argtopkImpl(T, keys, out_idx, false, scratch);
 }
 
-/// Fused constant-time argtopk: writes indices (`0..keys.len`) of the largest elements
-/// in descending key order into `out_idx` and returns the written prefix.
+/// Constant-time argtopk. Writes the indices of the largest elements in descending key order
+/// into out_idx and returns the written prefix.
 pub fn argtopkLargest(comptime T: type, keys: []const T, out_idx: []u64, scratch: ?[]u8) []u64 {
     return argtopkImpl(T, keys, out_idx, true, scratch);
 }
