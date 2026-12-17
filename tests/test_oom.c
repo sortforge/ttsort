@@ -641,6 +641,27 @@ static void check_oom_suite(void) {
         free(ri64); free(ki64); free(rf32); free(kf32);
         free(ru32); free(ku32); free(ri32); free(ki32);
     }
+
+    /* Large int16 sort OOM fallback (32768 exercises AVX2/AVX-512 L2 VPM malloc fallback). */
+    {
+        const long long n = 32768;
+        int16_t *a = (int16_t *)xmalloc((size_t)n * sizeof *a, "setup sort16");
+        int16_t *ref = (int16_t *)xmalloc((size_t)n * sizeof *ref, "setup sort16");
+        for (long long i = 0; i < n; i++) a[i] = ref[i] = (int16_t)next_u64();
+        ttsort_int16(ref, n);
+
+        oom_active = 1;
+        ttsort_int16(a, n);
+        oom_active = 0;
+        if (memcmp(a, ref, (size_t)n * sizeof *a) != 0) fail("int16 sort OOM mismatch");
+
+        oom_active = 1;
+        ttsort_int16_down(a, n);
+        oom_active = 0;
+        for (long long i = 0; i < n; i++)
+            if (a[i] != ref[n - 1 - i]) fail("int16_down OOM mismatch");
+        free(a); free(ref);
+    }
 }
 
 int main(void) {

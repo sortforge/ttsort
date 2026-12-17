@@ -15,7 +15,7 @@
 
 - `include/ttsort.h`: Public C99 ABI (every exported symbol marked `TTSORT_API`).
 - `src/ttsort_dispatch.c`: Atomic runtime CPU dispatch (`avx512`, `avx2`, `sse42`, `sve`, `neon`, `rvv`, `wasm128`, `portable`) and public entry points.
-- `src/ttsort_{avx512,avx2,sse42,sve,neon,rvv,wasm128,portable}.c`: ISA backends instantiating shared templates (`ttsort_vec128.inc`, `ttsort_avx2_i64.inc`, `ttsort_vla.inc`, `ttsort_vla_core.inc`, `ttsort_pub_sort.inc`, `ttsort_vpm.inc`, `ttsort_merge.inc`, `ttsort_topk.inc`, `ttsort_topk_vec.inc`, `ttsort_select.inc`, `ttsort_compact.inc`, `ttsort_kv.inc`, `ttsort_16.inc`, `ttsort_128.inc`).
+- `src/ttsort_{avx512,avx2,sse42,sve,neon,rvv,wasm128,portable}.c`: ISA backends instantiating shared templates (`ttsort_vec128.inc`, `ttsort_avx2_i64.inc`, `ttsort_avx2_i16.inc`, `ttsort_avx512_i16.inc`, `ttsort_vla.inc`, `ttsort_vla_core.inc`, `ttsort_pub_sort.inc`, `ttsort_vpm.inc`, `ttsort_merge.inc`, `ttsort_topk.inc`, `ttsort_topk_vec.inc`, `ttsort_select.inc`, `ttsort_compact.inc`, `ttsort_kv.inc`, `ttsort_16.inc`, `ttsort_128.inc`).
 - `src/ttsort_internal.h`: Internal ABI declarations (`TTSORT_INTERNAL`), `ttsort_secure_zero`, and volatile `ttsort_optblocker_{32,64}` barriers.
 - `rust/`: Safe `no_std` crate (`lib.rs`, `ffi.rs`, `traits.rs`, `tests.rs`, `build.rs`).
 - `build.zig`, `build.zig.zon`, `zig/ttsort.zig`: Zig package building `libttsort.a` and exposing a zero-overhead Zig module.

@@ -1156,8 +1156,13 @@ static inline __m256i tt64_f64_flip_v(__m256i v) {
 #define KV_SORT_INT64 ttsort_avx2_int64
 #include "ttsort_kv.inc"
 
+#include "ttsort_avx2_i16.inc"
+
 #define S16_PFX     avx2
 #define S16_BACKEND 2
+#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
+#define S16_VPM_SORT_POW2_HOOK tt16_vpm_sort_pow2
+#endif
 #include "ttsort_16.inc"
 
 #define S128_PFX     avx2

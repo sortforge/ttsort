@@ -6,6 +6,7 @@ HDRS    := include/ttsort.h src/ttsort_internal.h src/ttsort_vpm.inc src/ttsort_
            src/ttsort_topk.inc src/ttsort_topk_vec.inc src/ttsort_compact.inc \
            src/ttsort_select.inc src/ttsort_kv.inc src/ttsort_16.inc src/ttsort_128.inc \
            src/ttsort_pub_sort.inc src/ttsort_vec128.inc src/ttsort_avx2_i64.inc \
+           src/ttsort_avx2_i16.inc src/ttsort_avx512_i16.inc \
            src/ttsort_vla_core.inc src/ttsort_vla.inc
 UNAME_M := $(shell uname -m)
 UNAME_S := $(shell uname -s)
@@ -141,6 +142,7 @@ build/test_ct_valgrind_noalloc: tests/test_ct_valgrind.c build/libttsort_noalloc
 test-ct: build/test_ct_valgrind build/test_ct_valgrind_noalloc
 	valgrind --error-exitcode=1 --track-origins=yes ./build/test_ct_valgrind
 	valgrind --error-exitcode=1 --track-origins=yes ./build/test_ct_valgrind_noalloc
+
 
 bench: build/bench_ttsort
 	./build/bench_ttsort
