@@ -5,17 +5,16 @@
 //!
 //! # Security model
 //!
-//! - Element values, keys, payload values, and compaction marks are treated as secret; array
-//!   lengths `n`, top-k counts `k`, and record sizes `elem_bytes` are public.
-//! - Floating-point operations follow IEEE-754 total order
-//!   (`-NaN < -inf < -0.0 < +0.0 < +inf < +NaN`). Tie-breaking on equal keys in
-//!   [`sort_kv`], [`topk_kv`], [`argtopk`], and [`argsort`] is unstable; [`compact`] is stable.
-//! - The default `alloc` feature allows C heap allocation (`malloc`/`free`) for large scratch
-//!   buffers in `topk`, `topk_kv`, `argtopk`, and `argsort`.
-//! - Disable `alloc` (`default-features = false`) for heap-free `no_std` builds. Pass caller
-//!   scratch sized with [`topk_kv_scratch_bytes`], [`argtopk_scratch_bytes`], or
-//!   [`argsort_scratch_bytes`] to avoid O(n*k) / O(n^2) in-place fallbacks; undersized scratch
-//!   falls back to heap allocation when `alloc` is enabled or in-place otherwise.
+//! - Element values, keys, payload values, and compaction marks are secret. Array lengths,
+//!   top-k counts, and record sizes are public.
+//! - Floating-point order follows IEEE-754 totalOrder. Equal-key tie-breaking in [`sort_kv`],
+//!   [`topk_kv`], [`argtopk`], and [`argsort`] is unstable; [`compact`] is stable.
+//! - The default `alloc` feature allows heap allocation for large scratch buffers in `topk`,
+//!   `topk_kv`, `argtopk`, and `argsort`.
+//! - Disable `alloc` with `default-features = false` for heap-free `no_std` builds. Pass scratch
+//!   sized with [`topk_kv_scratch_bytes`], [`argtopk_scratch_bytes`], or
+//!   [`argsort_scratch_bytes`] to avoid in-place fallbacks. Undersized scratch falls back to the
+//!   heap when `alloc` is enabled, or in-place otherwise.
 //!
 //! # Examples
 //!

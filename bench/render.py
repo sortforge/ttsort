@@ -186,7 +186,7 @@ def render_srr_section(data, labels):
     lines = [
         "## sort-research-rs",
         "",
-        "Only `ttsort` is constant-time; every other contender is data-dependent.",
+        "Only ttsort is constant-time. Every other contender is data-dependent.",
         "",
     ]
 
@@ -203,7 +203,7 @@ def render_srr_section(data, labels):
             unit = i32_recs[0]["unit"]
             lines.append(f"### Constant-Time Distribution Invariance (`i32`, {PLATFORM_TITLES.get(invar_label, invar_label)}) ({unit})")
             lines.append("")
-            lines.append("`ttsort` runs the same instruction sequence on every input. Its latency ratio across `random`, `random_d20` (heavy duplicates), and `descending` stays near 1.00× while data-dependent sorts vary with input order.")
+            lines.append("ttsort runs the same instruction sequence on every input. Its latency ratio across random, random_d20, and descending stays near 1.00× while data-dependent sorts vary with input order.")
             lines.append("")
             for target_n in (1024, 16384):
                 by_dist = {r["dist"]: r for r in i32_recs if r["n"] == target_n}
@@ -278,7 +278,7 @@ def render_wasm_section(data, labels):
     lines = [
         "## WebAssembly SIMD128",
         "",
-        "WebAssembly execution (`ns/el`), single-process interleaved with output verification. `ttsort_wasm128` and `ttsort_scalar` are constant-time; `rust_ipnsort` and `js_typedarray` (`TypedArray.prototype.sort`) are data-dependent.",
+        "WebAssembly execution in ns/el, single-process interleaved with output verification. ttsort_wasm128 and ttsort_scalar are constant-time. rust_ipnsort and js_typedarray are data-dependent.",
         "",
     ]
     for label in wasm_labels:
@@ -333,7 +333,7 @@ def render_primitives_section(data, labels):
     lines = [
         "## Oblivious Primitives",
         "",
-        "Single-process interleaved benchmarks across every native backend compiled into isolated shared libraries (`./bench/bench.sh --primitives`).",
+        "Single-process interleaved benchmarks across every native backend compiled into isolated shared libraries via ./bench/bench.sh --primitives.",
         "",
     ]
     # Keep the most informative platforms (Xeon AVX-512 ladder, ARM64 Linux SVE/NEON, Apple Silicon NEON)
@@ -641,7 +641,7 @@ def main():
     parts = [
         "# Benchmarks",
         "",
-        "All benchmark harnesses live in this directory and emit structured JSON into [`bench/results/`](results/). Third-party suites (SUPERCOP 2026 and `sort-research-rs`) are downloaded on demand into `build/bench-cache/` and verified for exact output equality before timing.",
+        "Benchmark harnesses live in this directory and write JSON to [bench/results](results/). Third-party suites are downloaded on demand into build/bench-cache and checked for exact output equality before timing.",
         "",
         "<picture>",
         '  <source media="(prefers-color-scheme: dark)" srcset="../assets/backends-dark.svg">',
@@ -663,11 +663,11 @@ def main():
         "",
         "## Methodology & Hardware",
         "",
-        "Every result below is a single-process, warmup-stabilized interleaved median (lower is better). Each `ttsort` backend is compiled with strict target ISA flags (`-msse4.2 -mno-avx`, `-mavx2 -mno-avx512f`, `-fno-tree-vectorize` for portable), while third-party SUPERCOP contenders use upstream `-march=native -mtune=native`.",
+        "Every result below is a single-process, warmup-stabilized interleaved median. Lower is better. Each ttsort backend is compiled with strict target ISA flags so it cannot use wider host instructions. Third-party SUPERCOP contenders use upstream -march=native -mtune=native.",
         "",
-        "- **x86-64 units:** `cyc/el` via serialized `lfence + rdtscp` reference cycles, CPU-pinned with `taskset -c 0`.",
-        "- **ARM64 & WebAssembly units:** `ns/el` via `CLOCK_UPTIME_RAW` (macOS), `CLOCK_MONOTONIC` (Linux / Wasmtime), or `process.hrtime.bigint()` (Node.js V8).",
-        "- **RISC-V RVV 1.0:** Tested under QEMU (`VL=128/256/512`). Excluded from timing tables until measured on RVV 1.0 hardware.",
+        "- x86-64: cyc/el via serialized lfence + rdtscp reference cycles, pinned to core 0 with taskset.",
+        "- ARM64 and WebAssembly: ns/el via CLOCK_UPTIME_RAW on macOS, CLOCK_MONOTONIC on Linux and Wasmtime, or process.hrtime.bigint on Node.js V8.",
+        "- RISC-V RVV 1.0: tested under QEMU at VL=128, 256, and 512. Excluded from timing tables until measured on RVV 1.0 hardware.",
         "",
         fmt_md_table_left_first(["Platform", "CPU", "ISAs", "OS", "Compiler", "Med IQR"], hw_rows),
         "",

@@ -2,28 +2,28 @@
 
 ## Threat Model
 
-`ttsort` performs data-oblivious sorting, selection, and compaction with respect to element values, keys, payloads, and compaction marks.
+ttsort sorts, selects, and compacts numeric arrays without branching on data or indexing memory by data.
 
-- **Secret:** All values in input arrays (`int16`..`int128`, `uint16`..`uint128`, `float32`, `float64`, key-value pairs, byte records) and compaction marks `marks[0..n-1]`. Execution performs no secret-dependent branches, memory addresses, divisions, or masked loads. Internal temporaries and caller scratch buffers are zeroed before returning.
-- **Public:** Array length `n`, selection count `k`, record width `elem_bytes`, type, direction, and the ISA selected at runtime dispatch.
+- Secret: all array elements, keys, payloads, byte records, and compaction marks. Internal temporaries and caller scratch buffers are zeroed before returning.
+- Public: array length n, selection count k, record width elem_bytes, element type, sort direction, and the ISA chosen at runtime.
 
 ## Verification
 
-Every CI run checks:
+Every CI run verifies the library at the algorithm, binary, and runtime levels.
 
-- Standalone Lean 4 proofs and standard-axiom audit ([proofs/README.md](proofs/README.md)).
-- Compiled-binary verification (`make verif`) across AVX-512, AVX2, SSE4.2, ARM64 NEON, and portable C99.
-- Valgrind taint tracking (`make test-ct`) and per-ISA disassembly audits (`make audit`) under GCC and Clang across `-O3`, `-O2`, `-Os`, `-O3 -flto`, and `TTSORT_NO_MALLOC`.
-- `dudect` timing checks (`|t| < 4.5`), `PROT_NONE` guard-page OOB tests, deterministic OOM fault injection, coverage gates, and ASan/UBSan.
+- Lean 4 proofs and standard-axiom checks cover all algorithms. See [Proofs](proofs/README.md).
+- Symbolic execution checks compiled ELF binaries against the Lean proofs across AVX-512, AVX2, SSE4.2, ARM64 NEON, and portable C99.
+- Valgrind taint tracking and per-ISA disassembly audits run under GCC and Clang across -O3, -O2, -Os, LTO, and allocation-free builds.
+- Timing tests with dudect, guard-page OOB tests, OOM fault injection, coverage gates, and sanitizers run on every commit.
 
-`ttsort` has not undergone an independent third-party audit.
+ttsort has not undergone an independent third-party audit.
 
 ## Build Notes
 
-- Build with `-O2`, `-O3`, or `-Os` and `-fno-strict-aliasing`. These are the defaults in `Makefile`, `CMakeLists.txt`, `rust/build.rs`, and `build.zig`.
-- If you use custom compiler flags or untested toolchains, run `make audit` on your build to verify no secret-dependent branches were introduced.
-- For kernels, enclaves, or embedded targets, define `-DTTSORT_NO_MALLOC -DTTSORT_MAX_STACK_BYTES=4096` (or disable the Rust `alloc` feature) for zero heap symbols and bounded per-frame stack usage (`<= 6 KiB`).
+- Build with -O2, -O3, or -Os and -fno-strict-aliasing. The repository build files set these flags by default.
+- If you use custom flags or an untested compiler, run make audit on your binary to check for secret-dependent branches.
+- For kernels, enclaves, and embedded targets, define TTSORT_NO_MALLOC and TTSORT_MAX_STACK_BYTES=4096. In Rust, disable the default alloc feature. Both remove heap calls and keep per-frame stack usage at or below 6 KiB.
 
 ## Reporting a Vulnerability
 
-Report suspected timing leaks, out-of-bounds bugs, or proof mismatches privately via GitHub Security Advisories on `sortforge/ttsort`.
+Report suspected timing leaks, out-of-bounds bugs, or proof mismatches privately through GitHub Security Advisories on sortforge/ttsort.

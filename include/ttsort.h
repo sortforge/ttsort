@@ -187,12 +187,12 @@ TTSORT_API void ttsort_topk_kv_i32_u32(const int32_t *TTSORT_RESTRICT keys,
                                        size_t scratch_bytes);
 
 /*
- * Constant-time argtopk: writes the indices 0..n-1 of the min(k,n) smallest
- * (largest == 0) or largest (largest != 0) keys into out_idx without mutating keys.
- * Ties are unstable. keys, out_idx, and scratch must not overlap.
+ * Constant-time argtopk. Writes the indices 0..n-1 of the min(k,n) smallest
+ * or largest keys into out_idx without mutating keys.
+ * Pass largest == 0 for ascending and non-zero for descending. Ties are unstable.
+ * keys, out_idx, and scratch must not overlap. Scratch is wiped before return.
  * Size optional scratch with ttsort_topk_scratch_bytes(k, TTSORT_TOPK_KV_64_ELEM_BYTES).
- * Under TTSORT_NO_MALLOC, undersized or NULL scratch falls back to O(n*k) in-place.
- * Scratch is wiped before return.
+ * Under TTSORT_NO_MALLOC, NULL or undersized scratch falls back to O(n*k) in-place.
  */
 TTSORT_API void ttsort_argtopk_i32(const int32_t *TTSORT_RESTRICT keys,
                                    long long n, long long k,
@@ -233,11 +233,11 @@ TTSORT_API void ttsort_argtopk_f64(const double *TTSORT_RESTRICT keys,
 TTSORT_API size_t ttsort_argsort_scratch_bytes(long long n, size_t elem_bytes);
 
 /*
- * Constant-time argsort: writes permutation indices 0..n-1 into out_idx ordering
- * keys ascending (descending == 0) or descending (descending != 0) without mutating keys.
- * Ties are unstable. keys, out_idx, and scratch must not overlap.
- * Under TTSORT_NO_MALLOC, undersized or NULL scratch falls back to O(n^2) in-place.
- * Scratch is wiped before return.
+ * Constant-time argsort. Writes permutation indices 0..n-1 into out_idx
+ * without mutating keys. Pass descending == 0 for ascending and non-zero for
+ * descending. Ties are unstable. keys, out_idx, and scratch must not overlap.
+ * Scratch is wiped before return. Under TTSORT_NO_MALLOC, NULL or undersized
+ * scratch falls back to O(n^2) in-place.
  */
 TTSORT_API void ttsort_argsort_i32(const int32_t *TTSORT_RESTRICT keys, long long n,
                                    uint64_t *TTSORT_RESTRICT out_idx, int descending,
