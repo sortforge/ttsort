@@ -102,7 +102,7 @@ X86_ALLOWED_RE = re.compile(
     r"broadcastf32x[248]|broadcastf64x[24]|broadcasti32x[248]|broadcasti64x[24]|"
     r"shufps|shufpd|shufi32x4|shufi64x2|shuff32x4|shuff64x2|"
     r"unpcklps|unpckhps|unpcklpd|unpckhpd|andps|andpd|andnps|andnpd|orps|orpd|xorps|xorpd|"
-    r"blendps|blendpd|blendvps|blendvpd|"
+    r"blendps|blendpd|blendvps|blendvpd|blendmps|blendmpd|"
     r"extracti128|extracti32x4|extracti32x8|extracti64x2|extracti64x4|extractf128|extractf32x4|extractf64x2|"
     r"inserti128|inserti32x4|inserti32x8|inserti64x2|inserti64x4|insertf128|insertf32x4|insertf64x2|"
     r"perm2i128|perm2f128|permd|permq|permw|permb|permps|permpd|permi2[wdqb]|permi2p[sd]|permt2[wdqb]|permt2p[sd]|permilps|permilpd|"
@@ -135,6 +135,7 @@ PUBLIC_MASKED_MEM_EXACT = {
     "ttsort_int64", "ttsort_uint64", "ttsort_float64",
     "ttsort_int64_down", "ttsort_uint64_down", "ttsort_float64_down",
 }
+PUBLIC_MASKED_MEM_SUPERCOP_RE = re.compile(r"avx512_(?:int|uint|float)(?:32|64)(?:_down)?$")
 
 UNCOND_JUMPS = {
     "jmp", "jmpq", "b", "bl", "blr", "br", "brx",
@@ -297,7 +298,7 @@ def is_allowed_mnemonic(arch: str, ins: str) -> bool:
 
 def is_public_masked_mem_fn(fn: str) -> bool:
     base = fn.split(".", 1)[0]
-    if base in PUBLIC_MASKED_MEM_EXACT:
+    if base in PUBLIC_MASKED_MEM_EXACT or PUBLIC_MASKED_MEM_SUPERCOP_RE.search(base):
         return True
     return any(s in base for s in PUBLIC_MASKED_MEM_SUBSTRS)
 
@@ -466,6 +467,8 @@ def self_test() -> bool:
         ("x86-cmp-pow2-vpblend-fail", False, False, "t.o: file format elf64-x86-64\n000 <ttsort_avx512_cmp_pow2_u32>:\n  0:\t62 f2 7d 49 64 07\tvpblendmd (%rdi),%zmm0,%zmm0{%k1}\n"),
         ("x86-cmp-pow2-vpshufd-fail", False, False, "t.o: file format elf64-x86-64\n000 <ttsort_avx512_cmp_pow2_u32>:\n  0:\t62 f1 7d 49 70 07 b1\tvpshufd $0xb1,(%rdi),%zmm0{%k1}\n"),
         ("x86-masked-mem-tail-ok", True, False, "t.o: file format elf64-x86-64\n000 <tt512_32_vtail_masked>:\n  0:\t62 f1 fe 49 6f 07\tvmovdqu32 (%rdi),%zmm0{%k1}{z}\n"),
+        ("x86-supercop-ns-sort-ok", True, False, "t.o: file format elf64-x86-64\n000 <crypto_sort_int64_ttsortavx512_avx512_int64>:\n  0:\t62 f2 f5 49 3d 07\tvpmaxsq (%rdi),%zmm1,%zmm0{%k1}\n"),
+        ("x86-supercop-ns-secret-fail", False, False, "t.o: file format elf64-x86-64\n000 <crypto_sort_int64_ttsortavx512_avx512_kv_u64>:\n  0:\t62 f1 fe 49 6f 07\tvmovdqu64 (%rdi),%zmm0{%k1}\n"),
         ("riscv-rvv-ok", True, False, "t.o: file format elf64-littleriscv\n000 <f>:\n  0:\t00110133\tadd\tx2,x2,x1\n  4:\t100020d7\tvmin.vv\tv1,v0,v2\n  8:\t02056087\tvle32.v\tv1,(a0)\n  c:\t0a07ec07\tvlse32.v\tv24,(a5),zero\n"),
         ("riscv-vlse-strided-fail", False, False, "t.o: file format elf64-littleriscv\n000 <f>:\n  0:\t0ab56087\tvlse32.v\tv1,(a0),a1\n"),
         ("riscv-div-fail", False, False, "t.o: file format elf64-littleriscv\n000 <f>:\n  0:\t02b54533\tdiv\ta0,a0,a1\n"),
