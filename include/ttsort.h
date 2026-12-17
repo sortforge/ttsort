@@ -1,5 +1,5 @@
 /*
- * ttsort.h - Fast, formally verified constant-time SIMD sort (v0.2.0).
+ * ttsort.h - Constant-time SIMD sorting, selection, and compaction (v0.2.0).
  * https://github.com/sortforge/ttsort
  */
 #ifndef TTSORT_H
@@ -136,20 +136,19 @@ TTSORT_API void ttsort_kv_f64_u64(double *TTSORT_RESTRICT keys, uint64_t *TTSORT
 TTSORT_API void ttsort_kv_f64_u64_down(double *TTSORT_RESTRICT keys, uint64_t *TTSORT_RESTRICT vals, long long n);
 
 /*
- * Scratch size in bytes for zero-allocation topk_kv and argtopk (0 when k <= 32
- * or on size overflow; clamp k <= n before calling; includes 7 bytes of alignment
- * padding so any byte buffer suffices). Pass TTSORT_TOPK_KV_32_32_ELEM_BYTES for
- * f32_u32/i32_u32 and TTSORT_TOPK_KV_64_ELEM_BYTES for f32_u64/u64_u64/f64_u64
- * and argtopk.
+ * Scratch size in bytes for allocation-free topk_kv and argtopk.
+ * Returns 0 when k <= 32 or on size overflow; clamp k <= n before calling.
+ * Includes 7 bytes of alignment headroom so any byte buffer works.
+ * Pass TTSORT_TOPK_KV_32_32_ELEM_BYTES for f32_u32/i32_u32, or
+ * TTSORT_TOPK_KV_64_ELEM_BYTES for f32_u64/u64_u64/f64_u64 and argtopk.
  */
 TTSORT_API size_t ttsort_topk_scratch_bytes(long long k, size_t elem_bytes);
 
 /*
- * Constant-time top-k key-value selection into out_keys/out_vals[0..min(k,n)-1]
- * (ascending when largest == 0, descending when largest != 0; ties are unstable).
- * Inputs, outputs, and scratch must not overlap. Under TTSORT_NO_MALLOC, an
- * undersized or NULL scratch falls back to an O(n*k) in-place path. Scratch is
- * wiped before returning.
+ * Constant-time top-k key-value selection into out_keys/out_vals[0..min(k,n)-1].
+ * Sorts ascending when largest == 0 and descending otherwise; ties are unstable.
+ * Inputs, outputs, and scratch must not overlap. Scratch is wiped before return.
+ * Under TTSORT_NO_MALLOC, undersized or NULL scratch falls back to O(n*k) in-place.
  */
 TTSORT_API void ttsort_topk_kv_f32_u32(const float *TTSORT_RESTRICT keys,
                                        const uint32_t *TTSORT_RESTRICT vals,
@@ -188,13 +187,12 @@ TTSORT_API void ttsort_topk_kv_i32_u32(const int32_t *TTSORT_RESTRICT keys,
                                        size_t scratch_bytes);
 
 /*
- * Fused constant-time argtopk: synthesizes 0..n-1 indices in registers and
- * writes the indices of the min(k,n) smallest (largest == 0, ascending) or
- * largest (largest != 0, descending) keys into out_idx without mutating keys
- * (ties are unstable). keys, out_idx, and scratch must not overlap. Size
- * optional scratch with ttsort_topk_scratch_bytes(k, TTSORT_TOPK_KV_64_ELEM_BYTES).
- * Under TTSORT_NO_MALLOC, an undersized or NULL scratch falls back to an
- * O(n*k) constant-time in-place path. Scratch is wiped before returning.
+ * Constant-time argtopk: writes the indices 0..n-1 of the min(k,n) smallest
+ * (largest == 0) or largest (largest != 0) keys into out_idx without mutating keys.
+ * Ties are unstable. keys, out_idx, and scratch must not overlap.
+ * Size optional scratch with ttsort_topk_scratch_bytes(k, TTSORT_TOPK_KV_64_ELEM_BYTES).
+ * Under TTSORT_NO_MALLOC, undersized or NULL scratch falls back to O(n*k) in-place.
+ * Scratch is wiped before return.
  */
 TTSORT_API void ttsort_argtopk_i32(const int32_t *TTSORT_RESTRICT keys,
                                    long long n, long long k,
@@ -228,17 +226,18 @@ TTSORT_API void ttsort_argtopk_f64(const double *TTSORT_RESTRICT keys,
                                    size_t scratch_bytes);
 
 /*
- * Scratch size in bytes for zero-allocation argsort (0 when n <= 1, includes
- * 7 bytes of alignment padding). Pass sizeof(key_t) as elem_bytes.
+ * Scratch size in bytes for allocation-free argsort.
+ * Returns 0 when n <= 1 or on size overflow; includes 7 bytes of alignment headroom.
+ * Pass sizeof(key_t) as elem_bytes.
  */
 TTSORT_API size_t ttsort_argsort_scratch_bytes(long long n, size_t elem_bytes);
 
 /*
- * Constant-time argsort: writes permutation indices 0..n-1 into out_idx
- * ordering keys ascending (descending == 0) or descending (descending != 0)
- * without mutating keys (ties are unstable). keys, out_idx, and scratch must
- * not overlap. Under TTSORT_NO_MALLOC, an undersized or NULL scratch falls
- * back to an O(n^2) constant-time in-place path. Scratch is wiped before returning.
+ * Constant-time argsort: writes permutation indices 0..n-1 into out_idx ordering
+ * keys ascending (descending == 0) or descending (descending != 0) without mutating keys.
+ * Ties are unstable. keys, out_idx, and scratch must not overlap.
+ * Under TTSORT_NO_MALLOC, undersized or NULL scratch falls back to O(n^2) in-place.
+ * Scratch is wiped before return.
  */
 TTSORT_API void ttsort_argsort_i32(const int32_t *TTSORT_RESTRICT keys, long long n,
                                    uint64_t *TTSORT_RESTRICT out_idx, int descending,

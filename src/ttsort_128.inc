@@ -1,10 +1,9 @@
 /*
- * In-Place Constant-Time SIMD 128-bit Sort Template (uint128 / int128, up / down).
+ * In-place constant-time SIMD 128-bit sort template (uint128 / int128, up / down).
  *
- * Uses a single signed-signed (int64_t lo, int64_t hi) lexicographical sorting
- * core with vectorized involutive pre/post XOR masks. O(1) stack, zero malloc,
- * 100% SIMD for all N across AVX-512 (4 lanes), AVX2 (2 lanes), NEON / SSE4.2 /
- * WASM128 (2-lane SoA), and portable C99.
+ * Uses a signed-signed (int64_t lo, int64_t hi) lexicographical core with
+ * vectorized involutive pre/post XOR masks, O(1) stack, and no heap allocation
+ * across AVX-512 (4 lanes), AVX2 (2 lanes), NEON / SSE4.2 / WASM128, and portable C99.
  *
  * Required macros before #include:
  *   S128_PFX      - symbol prefix (avx512, avx2, neon, sse42, wasm128, portable)

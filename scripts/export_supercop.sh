@@ -93,7 +93,7 @@ static int ttsort_sc_rvv_is_pow2_vl(void) {
 
     cat > "$dir/sort.c" <<EOF
 /*
- * ttsort (int16/${impl}) - Fast, formally verified constant-time SIMD sort.
+ * ttsort (int16/${impl}) - Constant-time SIMD sort.
  * https://github.com/sortforge/ttsort (MIT OR Apache-2.0)
  */
 ${guard}
@@ -286,7 +286,7 @@ volatile uint64_t ttsort_optblocker_64 = 0;"
 
     cat > "$dir/sort.c" <<EOF
 /*
- * ttsort (${prim}/${impl}) - Fast, formally verified constant-time SIMD sort.
+ * ttsort (${prim}/${impl}) - Constant-time SIMD sort.
  * https://github.com/sortforge/ttsort (MIT OR Apache-2.0)
  */
 ${guard}

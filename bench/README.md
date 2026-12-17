@@ -22,11 +22,11 @@ make bench-all                           # supercop + srr + primitives
 
 ## Methodology & Hardware
 
-Every result below is a single-process, warmup-stabilized blocked interleaved median (lower is better). Each `ttsort` backend is compiled with strict target ISA flags (`-msse4.2 -mno-avx`, `-mavx2 -mno-avx512f`, `-fno-tree-vectorize` for portable) so no backend silently benefits from higher host instructions; third-party SUPERCOP contenders use upstream `-march=native -mtune=native`.
+Every result below is a single-process, warmup-stabilized interleaved median (lower is better). Each `ttsort` backend is compiled with strict target ISA flags (`-msse4.2 -mno-avx`, `-mavx2 -mno-avx512f`, `-fno-tree-vectorize` for portable), while third-party SUPERCOP contenders use upstream `-march=native -mtune=native`.
 
 - **x86-64 units:** `cyc/el` via serialized `lfence + rdtscp` reference cycles, CPU-pinned with `taskset -c 0`.
 - **ARM64 & WebAssembly units:** `ns/el` via `CLOCK_UPTIME_RAW` (macOS), `CLOCK_MONOTONIC` (Linux / Wasmtime), or `process.hrtime.bigint()` (Node.js V8).
-- **RISC-V RVV 1.0:** Formally tested and verified under QEMU (`VL=128/256/512`), intentionally excluded from timing tables until measured on real RVV 1.0 silicon.
+- **RISC-V RVV 1.0:** Tested under QEMU (`VL=128/256/512`). Excluded from timing tables until measured on RVV 1.0 hardware.
 
 | Platform | CPU | ISAs | OS | Compiler | Med IQR |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -446,7 +446,7 @@ Only `ttsort` is constant-time; every other contender is data-dependent.
 
 ### Constant-Time Distribution Invariance (`i32`, x86-64 AVX-512) (cyc/el)
 
-`ttsort` executes the exact same instruction stream on every input; its latency ratio across `random`, `random_d20` (heavy duplicates), and `descending` stays near 1.00× while data-dependent sorts swing dramatically.
+`ttsort` runs the same instruction sequence on every input. Its latency ratio across `random`, `random_d20` (heavy duplicates), and `descending` stays near 1.00× while data-dependent sorts vary with input order.
 
 #### `N = 1,024`
 
@@ -724,7 +724,7 @@ Only `ttsort` is constant-time; every other contender is data-dependent.
 
 ## WebAssembly SIMD128
 
-Real JIT/AOT WebAssembly execution (`ns/el`), single-process interleaved with exact output verification. `ttsort_wasm128` and `ttsort_scalar` are constant-time; `rust_ipnsort` and `js_typedarray` (`TypedArray.prototype.sort`) are data-dependent.
+WebAssembly execution (`ns/el`), single-process interleaved with output verification. `ttsort_wasm128` and `ttsort_scalar` are constant-time; `rust_ipnsort` and `js_typedarray` (`TypedArray.prototype.sort`) are data-dependent.
 
 ### Node.js V8 (v24.11.1) on 12th Gen Intel(R) Core(TM) i3-12100 (ns/el)
 

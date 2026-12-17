@@ -1,4 +1,4 @@
-//! Zero-overhead Zig bindings for ttsort (constant-time SIMD sort).
+//! Zig bindings for ttsort.
 //!
 //! Dispatches at runtime across AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, RISC-V RVV 1.0,
 //! WebAssembly SIMD128, and portable C99.

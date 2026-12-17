@@ -1,4 +1,4 @@
-//! Fast, formally verified constant-time SIMD sort.
+//! Constant-time SIMD sorting, selection, and compaction.
 //!
 //! Dispatches at runtime across AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, RISC-V RVV 1.0,
 //! WebAssembly SIMD128, and portable C99.
@@ -10,12 +10,12 @@
 //! - Floating-point operations follow IEEE-754 total order
 //!   (`-NaN < -inf < -0.0 < +0.0 < +inf < +NaN`). Tie-breaking on equal keys in
 //!   [`sort_kv`], [`topk_kv`], [`argtopk`], and [`argsort`] is unstable; [`compact`] is stable.
-//! - The default `alloc` feature enables C heap allocation (`malloc`/`free`) for large `topk`,
-//!   `topk_kv`, `argtopk`, and `argsort` scratch buffers. Disable it (`default-features = false`)
-//!   for heap-free `no_std` builds (`TTSORT_NO_MALLOC`), and pass caller-owned scratch sized with
-//!   [`topk_kv_scratch_bytes`], [`argtopk_scratch_bytes`], or [`argsort_scratch_bytes`] to avoid
-//!   O(1)-space fallbacks (`O(n*k)` for `topk_kv`/`argtopk`, `O(n^2)` for `argsort`). Undersized
-//!   scratch falls back to heap allocation (with `alloc`) or the in-place path (without `alloc`).
+//! - The default `alloc` feature allows C heap allocation (`malloc`/`free`) for large scratch
+//!   buffers in `topk`, `topk_kv`, `argtopk`, and `argsort`.
+//! - Disable `alloc` (`default-features = false`) for heap-free `no_std` builds. Pass caller
+//!   scratch sized with [`topk_kv_scratch_bytes`], [`argtopk_scratch_bytes`], or
+//!   [`argsort_scratch_bytes`] to avoid O(n*k) / O(n^2) in-place fallbacks; undersized scratch
+//!   falls back to heap allocation when `alloc` is enabled or in-place otherwise.
 //!
 //! # Examples
 //!
