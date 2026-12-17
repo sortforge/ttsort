@@ -43,7 +43,7 @@ jobs:
             exit 0
           fi
           changed() { git diff --name-only "$BASE" HEAD -- "$@" | grep -q .; }
-          changed include/ src/ tests/ Makefile CMakeLists.txt ttsort.pc.in scripts/audit_ct_binary.py scripts/audit_perf_gates.py scripts/check_coverage.py scripts/check_hygiene.py .github/workflows/ci.yml \
+          changed include/ src/ tests/ Makefile CMakeLists.txt ttsort.pc.in scripts/audit_ct_binary.py scripts/audit_perf_gates.py scripts/check_coverage.py scripts/check_hygiene.py scripts/export_supercop.sh scripts/test_supercop.py .github/workflows/ci.yml \
             && echo "c=true" >> "$GITHUB_OUTPUT" || echo "c=false" >> "$GITHUB_OUTPUT"
           changed include/ src/ Cargo.toml rust/ .github/workflows/ci.yml \
             && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
@@ -94,12 +94,13 @@ jobs:
           python3 scripts/audit_ct_binary.py --self-test
           python3 scripts/audit_ct_binary.py build/ttsort_*.o build/noalloc_*.o & t3=$!
           python3 scripts/audit_perf_gates.py --self-test build/ttsort_*.o & t3b=$!
+          python3 scripts/test_supercop.py --arch x86_64 --cc ${{ matrix.cc }} & t3c=$!
           if [ "${{ matrix.cc }}" = "clang" ]; then
             TTSORT_SKIP_DUDECT=1 ./build/test_san & t4=$!
-            wait_all "$t0" "$t0b" "$t1" "$t2" "$t3" "$t3b" "$t4"
+            wait_all "$t0" "$t0b" "$t1" "$t2" "$t3" "$t3b" "$t3c" "$t4"
           else
             python3 scripts/check_coverage.py & t4=$!
-            wait_all "$t0" "$t0b" "$t1" "$t2" "$t3" "$t3b" "$t4"
+            wait_all "$t0" "$t0b" "$t1" "$t2" "$t3" "$t3b" "$t3c" "$t4"
           fi
 
   ct-valgrind:
@@ -441,6 +442,10 @@ jobs:
             done
             qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu "max,sve=on,sve256=on,sve512=off" ./build/test_oom
             qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu "cortex-a72" ./build/test_oom
+            python3 scripts/test_supercop.py --arch aarch64 --cc aarch64-linux-gnu-gcc --nm aarch64-linux-gnu-nm --objdump aarch64-linux-gnu-objdump --opts O3 \
+              --runner "qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu max,sve=on,sve128=on,sve256=off,sve512=off" \
+              --runner "qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu max,sve=on,sve256=on,sve512=off" \
+              --runner "qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu max,sve=on,sve384=on,sve512=off"
           elif [ "${{ matrix.target }}" = "rvv" ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
             make -j$(nproc) TARGET_ARCH=riscv64 CC=riscv64-linux-gnu-gcc AR=riscv64-linux-gnu-ar build/libttsort.a build/test_ttsort build/test_oom
@@ -454,6 +459,9 @@ jobs:
               TTSORT_SKIP_DUDECT=1 check_backend "$want" qemu-riscv64 -L /usr/riscv64-linux-gnu -cpu "$cpu" ./build/test_ttsort
             done
             qemu-riscv64 -L /usr/riscv64-linux-gnu -cpu "max,v=true,vlen=256" ./build/test_oom
+            python3 scripts/test_supercop.py --arch riscv64 --cc riscv64-linux-gnu-gcc --nm riscv64-linux-gnu-nm --objdump riscv64-linux-gnu-objdump --opts O3 \
+              --runner "qemu-riscv64 -L /usr/riscv64-linux-gnu -cpu max,v=true,vlen=256" \
+              --runner "qemu-riscv64 -L /usr/riscv64-linux-gnu -cpu max,v=true,vlen=1024"
           else
             sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends wabt
             curl -sSfL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-x86_64-linux.tar.gz | tar -xz -C /tmp

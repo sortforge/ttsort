@@ -989,6 +989,7 @@ void ttsort_avx2_int32(int32_t *x, long long n) {
     tt32_sort_tail(x, n);
 }
 
+#ifndef TTSORT_SUPERCOP_INT32_ONLY
 /* Shared AVX2 int64 helpers for Intel (XOR-AND-XOR) and AMD (vblendvpd) engines. */
 static inline __m256i tt64_load_clamped(const int64_t *x, long long base, long long n) {
     long long pos = n < base + 4 ? n : base + 4;
@@ -1028,6 +1029,7 @@ static inline __m256i tt64_float_flip_vec(__m256i v) {
 #define I64_PUB avx2_amd
 #define I64_MM  MINMAX64_BLEND
 #include "ttsort_avx2_i64.inc"
+#endif /* TTSORT_SUPERCOP_INT32_ONLY */
 
 #ifndef TTSORT_SUPERCOP_ONLY
 /* Vertical streaming top-k selection */
@@ -1156,8 +1158,13 @@ static inline __m256i tt64_f64_flip_v(__m256i v) {
 #define KV_SORT_INT64 ttsort_avx2_int64
 #include "ttsort_kv.inc"
 
+#include "ttsort_avx2_i16.inc"
+
 #define S16_PFX     avx2
 #define S16_BACKEND 2
+#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
+#define S16_VPM_SORT_POW2_HOOK tt16_vpm_sort_pow2
+#endif
 #include "ttsort_16.inc"
 
 #define S128_PFX     avx2

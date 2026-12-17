@@ -748,7 +748,7 @@ static void check_int16_and_int128(void) {
     if (ttsort_uint16_select(NULL, 0, 0) != 0u || ttsort_uint16_median(NULL, 0) != 0u)
         fail("uint16 empty select/median", 0);
 
-    long long sizes16[] = { 0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 127, 128, 255, 257, 512, 761, 1024, 2048 };
+    long long sizes16[] = { 0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 127, 128, 255, 256, 257, 512, 761, 768, 1024, 2048, 4096, 32768 };
     for (size_t si = 0; si < sizeof(sizes16) / sizeof(sizes16[0]); si++) {
         long long n = sizes16[si];
         size_t sz = (size_t)(n > 0 ? n : 1);
