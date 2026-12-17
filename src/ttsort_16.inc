@@ -622,9 +622,6 @@ TTSORT_NOINLINE static void S16_FN(s16_v_any)(int16_t *x, long long q, long long
 
 static void S16_FN(s16_sort_any)(int16_t *x, long long n) {
     if (n <= 1) return;
-#ifdef S16_VPM_SORT_ANY_HOOK
-    if (S16_VPM_SORT_ANY_HOOK(x, n)) return;
-#endif
     uint64_t rem = (uint64_t)n;
     long long suffix = 0;
     while (rem > 0) {
@@ -686,9 +683,6 @@ void S16_FN(uint16_down)(uint16_t *x, long long n) {
 #endif
 #ifdef S16_VPM_SORT_POW2_HOOK
 #undef S16_VPM_SORT_POW2_HOOK
-#endif
-#ifdef S16_VPM_SORT_ANY_HOOK
-#undef S16_VPM_SORT_ANY_HOOK
 #endif
 #undef S16_PFX
 #undef S16_BACKEND

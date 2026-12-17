@@ -1,7 +1,6 @@
 module
 
 public import BinaryVerif.Merge
-public import BinaryVerif.Smooth3Sort
 
 @[expose] public section
 
@@ -17,10 +16,8 @@ inductive Plan where
   | sort8           : Plan
   | vs16_32         : Plan
   | vs16_pebble     : Plan
-  | vsort96         : Plan
   | vpm4d4          : (b : Nat) → (k : Nat) → (pebble : Bool := true) → Plan
   | vtSort          : (w m : Nat) → Plan → (down : Bool) → Plan
-  | vtSort3         : (w m : Nat) → Plan → (revHi : Bool := false) → Plan
   | bitonicJoin     : (k : Nat) → Plan → Plan → Plan
   | bitonicJoinDown : (k : Nat) → Plan → Plan → Plan
   | padInf          : (n cap : Nat) → Plan → Plan
@@ -33,10 +30,8 @@ def Plan.len : Plan → Nat
   | .sort8                 => 8
   | .vs16_32               => 16
   | .vs16_pebble           => 16
-  | .vsort96               => 96
   | .vpm4d4 b k _          => 4 * (b * 4 ^ k)
   | .vtSort w m _ _        => 2 ^ w * 2 ^ m
-  | .vtSort3 w m _ _       => 2 ^ w * (3 * 2 ^ m)
   | .bitonicJoin _ l r     => l.len + r.len
   | .bitonicJoinDown _ l r => l.len + r.len
   | .padInf n _ _          => n
@@ -47,19 +42,17 @@ def Plan.isDown : Plan → Bool
   | _                      => false
 
 def Plan.valid : Plan → Bool
-  | .sort1 | .sort2 | .sort4 | .sort8 | .vs16_32 | .vs16_pebble | .vsort96 => true
+  | .sort1 | .sort2 | .sort4 | .sort8 | .vs16_32 | .vs16_pebble => true
   | .vpm4d4 b _ _          => b == 2 || b == 4
   | .vtSort _ m c _        => c.valid && c.len == 2 ^ m && !c.isDown
-  | .vtSort3 _ m c _       => c.valid && c.len == 3 * 2 ^ m && !c.isDown
   | .bitonicJoin k l r     => l.valid && r.valid && l.len == 2 ^ k && l.isDown && !r.isDown && 1 ≤ r.len && r.len ≤ 2 ^ k
   | .bitonicJoinDown k l r => l.valid && r.valid && l.len == 2 ^ k && r.len == 2 ^ k && !l.isDown && r.isDown
   | .padInf n cap p        => p.valid && p.len == cap && n ≤ cap && !p.isDown
 
 def Plan.measure : Plan → Nat
-  | .sort1 | .sort2 | .sort4 | .sort8 | .vs16_32 | .vs16_pebble | .vsort96 => 1
+  | .sort1 | .sort2 | .sort4 | .sort8 | .vs16_32 | .vs16_pebble => 1
   | .vpm4d4 _ k _          => k + 2
   | .vtSort _ _ c _        => c.measure + 1
-  | .vtSort3 _ _ c _       => c.measure + 1
   | .bitonicJoin _ l r     => l.measure + r.measure + 1
   | .bitonicJoinDown _ l r => l.measure + r.measure + 1
   | .padInf _ _ p          => p.measure + 1
@@ -90,7 +83,6 @@ def Plan.buildFuel : Nat → Plan → Array Nat → Builder → Array Nat × Bui
     | .sort8       => Builder.applyNet sort8_net ws st
     | .vs16_32     => Builder.applyNet vs16_32_net ws st
     | .vs16_pebble => Builder.applyNet vs16_pebble_net ws st
-    | .vsort96     => Builder.vsort96 ws st
     | .vpm4d4 b k pebble =>
       let m := b * 4 ^ k; let cp := vpmSubPlan b pebble k
       let (q0, st1) := Plan.buildFuel fuel cp (ws.extract 0 m) st
@@ -103,10 +95,6 @@ def Plan.buildFuel : Nat → Plan → Array Nat → Builder → Array Nat × Bui
       let (cols, st1) := buildColsLoop (Plan.buildFuel fuel) colPlan ws W M W #[] st
       let (out, st2)  := Builder.vtMergeCols m w cols st1
       (if down then out.reverse else out, st2)
-    | .vtSort3 w m colPlan revHi =>
-      let W := 2 ^ w; let M := 3 * 2 ^ m
-      let (cols, st1) := buildColsLoop (Plan.buildFuel fuel) colPlan ws W M W #[] st
-      Builder.vtMergeCols3 m revHi w cols st1
     | .bitonicJoin k l r =>
       let q := 2 ^ k
       let (lOut, st1) := Plan.buildFuel fuel l (ws.extract 0 q) st

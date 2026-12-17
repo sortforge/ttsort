@@ -1918,7 +1918,6 @@ def _build_work(arch_mode: str, args) -> tuple[dict[str, tuple[angr.Project, set
             work.extend([
                 ("sort", ("avx512", "ttsort_avx512_int32_1024", "ttsort_avx512_int32", 1024, 4)),
                 ("sort", ("avx512", "ttsort_avx512_int32_761", "ttsort_avx512_int32", 761, 4)),
-                ("sort", ("avx512", "ttsort_avx512_int64_761", "ttsort_avx512_int64", 761, 8)),
             ])
         for n in (512, 256, 128, 64):
             work.append(("sort", ("avx512", f"ttsort_avx512_int32_{n}", "ttsort_avx512_int32", n, 4)))

@@ -138,8 +138,6 @@ static inline void tt64_tail_store(int64_t *ptr, long long rem, __m256i v) {
 #define VPM_LANES 8
 #if TTSORT_MAX_STACK_BYTES < 4096
 #define VPM_REVERSE_ONLY 1
-#else
-#define VPM_ENABLE_SMOOTH3 1
 #endif
 #include "ttsort_vpm.inc"
 
@@ -621,17 +619,6 @@ static void tt32_vmerge_transpose(int32_t *tmp, int32_t *out, long long M, long 
         }
         return;
     }
-    if (M == 32) {
-        for (int i = 0; i < 64; i += 8) {
-            __m256i a0 = LOAD(tmp + i),       a1 = LOAD(tmp + 64 + i);
-            __m256i a2 = LOAD(tmp + 128 + i), a3 = LOAD(tmp + 192 + i);
-            MINMAX32(a0, a2); MINMAX32(a1, a3); MINMAX32(a0, a1); MINMAX32(a2, a3);
-            STORE(tmp + i, a0);       STORE(tmp + 64 + i, a1);
-            STORE(tmp + 128 + i, a2); STORE(tmp + 192 + i, a3);
-        }
-        for (int i = 0; i < 4; i++) tt32_vmerge_transpose(tmp + 64 * i, out, 8, M_tot, rb + 8 * i, down);
-        return;
-    }
     long long P = M >> 3, p = P * 8;
     for (long long i = 0; i < p; i += 8) {
         __m256i x0 = LOAD(tmp + i),         x1 = LOAD(tmp + p + i);
@@ -678,57 +665,14 @@ TTSORT_NOINLINE static void NAME(int32_t *src, int32_t *dst, long long M) { \
     } \
 }
 
-#define DEF_TT32_R_3W32(NAME, R_MACRO) \
-TTSORT_NOINLINE static void NAME(int32_t *src, int32_t *dst) { \
-    for (int i = 0; i < 16; i++) { \
-        long long o1 = i * 8, o2 = (31 - i) * 8; \
-        __m256i a0 = LOAD(src + o1),       b2 = LOAD(src + 512 + o2); R_MACRO(a0, b2); \
-        __m256i b0 = LOAD(src + o2),       a2 = LOAD(src + 512 + o1); R_MACRO(b0, a2); \
-        __m256i a1 = LOAD(src + 256 + o1), b1 = LOAD(src + 256 + o2); R_MACRO(a1, b1); \
-        MINMAX32(a0, a1); MINMAX32(a1, a2); MINMAX32(a0, a1); \
-        STORE(dst + o1, a0); STORE(dst + 256 + o1, a1); STORE(dst + 512 + o1, a2); \
-        MINMAX32(b0, b1); MINMAX32(b1, b2); MINMAX32(b0, b1); \
-        STORE(dst + o2, b0); STORE(dst + 256 + o2, b1); STORE(dst + 512 + o2, b2); \
-    } \
-}
-
 DEF_TT32_R_1ST2(tt32_r1_1st2, TT32_R1)
 DEF_TT32_R_1ST2(tt32_r2_1st2, TT32_R2)
 DEF_TT32_R_1ST2(tt32_r3_1st2, TT32_R3)
 DEF_TT32_R_2ST4(tt32_r1_2st4, TT32_R1)
 DEF_TT32_R_2ST4(tt32_r2_2st4, TT32_R2)
 DEF_TT32_R_2ST4(tt32_r3_2st4, TT32_R3)
-DEF_TT32_R_3W32(tt32_r1_3w32, TT32_R1)
-DEF_TT32_R_3W32(tt32_r2_3w32, TT32_R2)
-DEF_TT32_R_3W32(tt32_r3_3w32, TT32_R3)
 #undef DEF_TT32_R_1ST2
 #undef DEF_TT32_R_2ST4
-#undef DEF_TT32_R_3W32
-
-TTSORT_NOINLINE static void tt32_vpm_finish_96(int32_t *x) {
-    TTSORT_ALIGN64 int32_t tmp[768];
-    tt32_vpm_vsort_48(x);
-    for (int i = 0; i < 24; i++) {
-        __m256i a = LOAD(x + 8 * i), b = LOAD(x + 8 * (47 - i));
-        STORE(x + 8 * i, b); STORE(x + 8 * (47 - i), a);
-    }
-    tt32_vpm_vsort_48(x + 384);
-    for (int i = 0; i < 256; i += 8) {
-        __m256i a = LOAD(x + i), b = LOAD(x + 256 + i), c = LOAD(x + 512 + i);
-        MINMAX32(a, b); MINMAX32(b, c); MINMAX32(a, b);
-        STORE(x + i, a); STORE(x + 256 + i, b); STORE(x + 512 + i, c);
-    }
-    tt32_vmerge_up(x, 32); tt32_vmerge_up(x + 256, 32); tt32_vmerge_up(x + 512, 32);
-    tt32_r1_3w32(x, x);
-    tt32_vmerge_up(x, 32); tt32_vmerge_up(x + 256, 32); tt32_vmerge_up(x + 512, 32);
-    tt32_r2_3w32(x, x);
-    tt32_vmerge_up(x, 32); tt32_vmerge_up(x + 256, 32); tt32_vmerge_up(x + 512, 32);
-    tt32_r3_3w32(x, tmp);
-    tt32_vmerge_transpose(tmp,       x, 32, 96,  0, 0);
-    tt32_vmerge_transpose(tmp + 256, x, 32, 96, 32, 0);
-    tt32_vmerge_transpose(tmp + 512, x, 32, 96, 64, 0);
-    ttsort_secure_zero(tmp, sizeof tmp);
-}
 
 TTSORT_NOINLINE static void tt32_vpm_finish_buf(int32_t *x, int32_t *tmp, long long M, int down) {
     tt32_vpm_vsort(x, M);
@@ -1022,16 +966,6 @@ TTSORT_NOINLINE static void tt32_sort_pad(int32_t *x, long long n, long long cap
     ttsort_secure_zero(buf, (size_t)cap * sizeof *buf);
 }
 
-#if TTSORT_MAX_STACK_BYTES >= 4096
-TTSORT_NOINLINE static void tt32_sort_pad96(int32_t *x, long long n) {
-    TTSORT_ALIGN64 int32_t buf[768];
-    tt32_pad_in(buf, x, n, 768);
-    tt32_vpm_finish_96(buf);
-    tt32_pad_out(x, buf, n);
-    ttsort_secure_zero(buf, sizeof buf);
-}
-#endif
-
 void ttsort_avx2_int32(int32_t *x, long long n) {
     if (n <= 1) return;
     if (!(n & (n - 1))) {
@@ -1052,10 +986,6 @@ void ttsort_avx2_int32(int32_t *x, long long n) {
     if (n < 128)  { tt32_sort_pad(x, n, 128); return; }
     if (n >= 161 && n < 192)  { tt32_sort_pad(x, n, 192); return; }
     if (n >= 193 && n < 256)  { tt32_sort_pad(x, n, 256); return; }
-#if TTSORT_MAX_STACK_BYTES >= 4096
-    if (n == 768)             { tt32_vpm_finish_96(x); return; }
-    if (n >= 705 && n < 768)  { tt32_sort_pad96(x, n); return; }
-#endif
     tt32_sort_tail(x, n);
 }
 
@@ -1233,18 +1163,15 @@ static inline __m256i tt64_f64_flip_v(__m256i v) {
 } while (0)
 
 #if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
-#define VPM_PFX            tt16
-#define VPM_TY             int16_t
-#define VPM_VEC            __m256i
-#define VPM_LOAD           LOAD
-#define VPM_STORE          STORE
-#define VPM_MM             MINMAX16
-#define VPM_REV(v)         (v)
-#define VPM_LANES          16
-#define VPM_NO_REVERSE     1
-#if TTSORT_MAX_STACK_BYTES >= 4096
-#define VPM_ENABLE_SMOOTH3 1
-#endif
+#define VPM_PFX        tt16
+#define VPM_TY         int16_t
+#define VPM_VEC        __m256i
+#define VPM_LOAD       LOAD
+#define VPM_STORE      STORE
+#define VPM_MM         MINMAX16
+#define VPM_REV(v)     (v)
+#define VPM_LANES      16
+#define VPM_NO_REVERSE 1
 #include "ttsort_vpm.inc"
 
 static inline __m256i tt16_swap1(__m256i v) {
@@ -1517,97 +1444,12 @@ static int tt16_vpm_sort_pow2(int16_t *x, long long n, int down) {
 #endif
     return 0;
 }
-
-#if TTSORT_MAX_STACK_BYTES >= 4096
-static inline void tt16_vclean_3x16(int16_t *x) {
-    for (int i = 0; i < 256; i += 16) {
-        __m256i a = LOAD(x + i), b = LOAD(x + 256 + i), c = LOAD(x + 512 + i);
-        MINMAX16(a, b); MINMAX16(b, c); MINMAX16(a, b);
-        STORE(x + i, a); STORE(x + 256 + i, b); STORE(x + 512 + i, c);
-    }
-    tt16_vmerge_up(x, 16);
-    tt16_vmerge_up(x + 256, 16);
-    tt16_vmerge_up(x + 512, 16);
-}
-
-TTSORT_NOINLINE static void tt16_vpm_sort_48(int16_t *x, long long n) {
-    TTSORT_ALIGN64 int16_t buf[768];
-    TTSORT_ALIGN64 int16_t tmp[768];
-    long long i = 0;
-    for (; i + 16 <= n; i += 16) STORE(buf + i, LOAD(x + i));
-    for (; i < n; i++) buf[i] = x[i];
-    for (; i < 768; i++) buf[i] = INT16_MAX;
-    tt16_vpm_vsort_48(buf);
-    for (int k = 0; k < 24; k++) {
-        __m256i vk = LOAD(buf + 16*k), vm = LOAD(buf + 16*(47 - k));
-        tt16_lane_r1(&vk, &vm);
-        STORE(buf + 16*k, vk); STORE(buf + 16*(47 - k), vm);
-    }
-    tt16_vclean_3x16(buf);
-    for (int k = 0; k < 24; k++) {
-        __m256i vk = LOAD(buf + 16*k), vm = LOAD(buf + 16*(47 - k));
-        tt16_lane_r2(&vk, &vm);
-        STORE(buf + 16*k, vk); STORE(buf + 16*(47 - k), vm);
-    }
-    tt16_vclean_3x16(buf);
-    for (int k = 0; k < 24; k++) {
-        __m256i vk = LOAD(buf + 16*k), vm = LOAD(buf + 16*(47 - k));
-        tt16_lane_r4(&vk, &vm);
-        STORE(buf + 16*k, vk); STORE(buf + 16*(47 - k), vm);
-    }
-    tt16_vclean_3x16(buf);
-    for (int k = 0; k < 24; k++) {
-        __m256i vk = LOAD(buf + 16*k), vm = LOAD(buf + 16*(47 - k));
-        tt16_lane_r8(&vk, &vm);
-        STORE(tmp + 16*k, vk); STORE(tmp + 16*(47 - k), vm);
-    }
-    for (int j = 0; j < 256; j += 16) {
-        __m256i a = LOAD(tmp + j), b = LOAD(tmp + 256 + j), c = LOAD(tmp + 512 + j);
-        MINMAX16(a, b); MINMAX16(b, c); MINMAX16(a, b);
-        STORE(tmp + j, a); STORE(tmp + 256 + j, b); STORE(tmp + 512 + j, c);
-    }
-    tt16_vmerge_transpose(tmp,       buf, 16, 48, 0,  0);
-    tt16_vmerge_transpose(tmp + 256, buf, 16, 48, 16, 0);
-    tt16_vmerge_transpose(tmp + 512, buf, 16, 48, 32, 0);
-    for (i = 0; i + 16 <= n; i += 16) STORE(x + i, LOAD(buf + i));
-    for (; i < n; i++) x[i] = buf[i];
-    ttsort_secure_zero(buf, sizeof buf);
-    ttsort_secure_zero(tmp, sizeof tmp);
-}
-
-TTSORT_NOINLINE static void tt16_vpm_sort_pad(int16_t *x, long long n, long long cap) {
-#if TTSORT_MAX_STACK_BYTES >= 8192
-    TTSORT_ALIGN64 int16_t buf[1024];
-#else
-    TTSORT_ALIGN64 int16_t buf[512];
-#endif
-    long long i = 0;
-    for (; i + 16 <= n; i += 16) STORE(buf + i, LOAD(x + i));
-    for (; i < n; i++) buf[i] = x[i];
-    for (; i < cap; i++) buf[i] = INT16_MAX;
-    tt16_vpm_leaf_small(buf, cap, 0);
-    for (i = 0; i + 16 <= n; i += 16) STORE(x + i, LOAD(buf + i));
-    for (; i < n; i++) x[i] = buf[i];
-    ttsort_secure_zero(buf, (size_t)cap * sizeof *buf);
-}
-static int tt16_vpm_sort_any(int16_t *x, long long n) {
-    if (n >= 577 && n <= 768) { tt16_vpm_sort_48(x, n); return 1; }
-    if (n >= 385 && n < 512)  { tt16_vpm_sort_pad(x, n, 512); return 1; }
-#if TTSORT_MAX_STACK_BYTES >= 8192
-    if (n >= 769 && n < 1024) { tt16_vpm_sort_pad(x, n, 1024); return 1; }
-#endif
-    return 0;
-}
-#endif
 #endif /* !TTSORT_NO_MALLOC || TTSORT_MAX_STACK_BYTES >= 4096 */
 
-#define S16_PFX                avx2
-#define S16_BACKEND            2
+#define S16_PFX     avx2
+#define S16_BACKEND 2
 #if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
 #define S16_VPM_SORT_POW2_HOOK tt16_vpm_sort_pow2
-#endif
-#if TTSORT_MAX_STACK_BYTES >= 4096
-#define S16_VPM_SORT_ANY_HOOK  tt16_vpm_sort_any
 #endif
 #include "ttsort_16.inc"
 #undef MINMAX16

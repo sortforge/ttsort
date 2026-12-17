@@ -37,12 +37,9 @@ CLONE_SUFFIX_RE = re.compile(r"\.(?:constprop|isra|part|cold|lto_priv)\b.*$")
 STRICT_ZERO_VEC_SPILL_SUFFIXES = (
     "_vf4_4_reg",
     "_vf4_4_blk",
-    "_vf4x4_wave_reg",
     "_vs8",
-    "_vs12",
     "_vs16",
     "_vm4_2",
-    "_vm4_3",
     "_vm4_4",
     "_sort_16_up",
     "_sort_32_up",

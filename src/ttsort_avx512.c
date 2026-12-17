@@ -178,45 +178,17 @@ static inline __m512i tt512_sort_8_i64_reg(__m512i v) {
     return _mm512_mask_max_epi64(_mm512_min_epi64(v, p), 0xAAu, v, p);
 }
 
-#if defined(__GNUC__) && !defined(__clang__)
-typedef int32_t tt512_i32x16 __attribute__((vector_size(64), __may_alias__));
-typedef int32_t tt512_i32x16_u __attribute__((vector_size(64), aligned(1), __may_alias__));
-static inline tt512_i32x16 tt512_rev16_v16si(tt512_i32x16 v) {
-    return (tt512_i32x16)tt512_rev16_i32((__m512i)v);
-}
-#define TT512_32_VPM_VEC         tt512_i32x16
-#define TT512_32_VPM_LOAD(p)     (*(const tt512_i32x16_u *)(const void *)(p))
-#define TT512_32_VPM_STORE(p, v) (*(tt512_i32x16_u *)(void *)(p) = (v))
-#define TT512_32_VPM_REV         tt512_rev16_v16si
-#define TT512_32_VPM_MM(a, b) do { \
-    tt512_i32x16 tt_lo = (tt512_i32x16)_mm512_min_epi32((__m512i)(a), (__m512i)(b)); \
-    (b) = (tt512_i32x16)_mm512_max_epi32((__m512i)(a), (__m512i)(b)); \
-    (a) = tt_lo; \
-} while (0)
-#else
-#define TT512_32_VPM_VEC         __m512i
-#define TT512_32_VPM_LOAD        LOAD512
-#define TT512_32_VPM_STORE       STORE512
-#define TT512_32_VPM_REV         tt512_rev16_i32
-#define TT512_32_VPM_MM          MINMAX32_512
-#endif
-
 #define VPM_PFX               tt512_32
 #define VPM_TY                int32_t
-#define VPM_VEC               TT512_32_VPM_VEC
-#define VPM_LOAD              TT512_32_VPM_LOAD
-#define VPM_STORE             TT512_32_VPM_STORE
-#define VPM_MM                TT512_32_VPM_MM
-#define VPM_REV               TT512_32_VPM_REV
+#define VPM_VEC               __m512i
+#define VPM_LOAD              LOAD512
+#define VPM_STORE             STORE512
+#define VPM_MM                MINMAX32_512
+#define VPM_REV               tt512_rev16_i32
 #define VPM_LANES             16
 #define VPM_REGS_32           1
 #define VPM_ENABLE_BLOCKED_F4 1
 #include "ttsort_vpm.inc"
-#undef TT512_32_VPM_VEC
-#undef TT512_32_VPM_LOAD
-#undef TT512_32_VPM_STORE
-#undef TT512_32_VPM_REV
-#undef TT512_32_VPM_MM
 
 #define VPM_PFX               tt512_64
 #define VPM_TY                int64_t
@@ -228,9 +200,6 @@ static inline tt512_i32x16 tt512_rev16_v16si(tt512_i32x16 v) {
 #define VPM_LANES             8
 #define VPM_REGS_32           1
 #define VPM_ENABLE_BLOCKED_F4 1
-#if TTSORT_MAX_STACK_BYTES >= 8192
-#define VPM_ENABLE_SMOOTH3    1
-#endif
 #include "ttsort_vpm.inc"
 
 #define VPM_PFX               tt512_u64
@@ -281,39 +250,26 @@ static inline void PFX##_lane_r2(__m512i *vk, __m512i *vm) { \
     *vk = VMMAX(VMIN(nk, pk), 0xAAAAu, nk, pk); \
     *vm = VMMAX(VMIN(nm, pm), 0xAAAAu, nm, pm); \
 } \
-static inline void PFX##_lane_r4(__m512i *vk, __m512i *vm) { \
-    const __m512i perm = _mm512_setr_epi32(7,6,5,4,3,2,1,0,15,14,13,12,11,10,9,8); \
+static inline void PFX##_lane_perm(__m512i *vk, __m512i *vm, __m512i perm, __mmask16 mask, int sub_stages) { \
     __m512i a = *vk, vp = _mm512_permutexvar_epi32(perm, *vm); \
     __m512i lo = VMIN(a, vp), hi = VMAX(a, vp); \
-    __m512i nk = _mm512_mask_mov_epi32(lo, 0xF0F0u, hi); \
-    __m512i nm = _mm512_permutexvar_epi32(perm, _mm512_mask_mov_epi32(hi, 0xF0F0u, lo)); \
-    __m512i pk = _mm512_shuffle_epi32(nk, (_MM_PERM_ENUM)0x4E); \
-    nk = VMMAX(VMIN(nk, pk), 0xCCCCu, nk, pk); \
-    __m512i pm = _mm512_shuffle_epi32(nm, (_MM_PERM_ENUM)0x4E); \
-    nm = VMMAX(VMIN(nm, pm), 0xCCCCu, nm, pm); \
-    pk = _mm512_shuffle_epi32(nk, (_MM_PERM_ENUM)0xB1); \
+    __m512i nk = _mm512_mask_mov_epi32(lo, mask, hi); \
+    __m512i nm = _mm512_permutexvar_epi32(perm, _mm512_mask_mov_epi32(hi, mask, lo)); \
+    if (sub_stages >= 3) { \
+        __m512i pk = _mm512_shuffle_i32x4(nk, nk, 0xB1); \
+        nk = VMMAX(VMIN(nk, pk), 0xF0F0u, nk, pk); \
+        __m512i pm = _mm512_shuffle_i32x4(nm, nm, 0xB1); \
+        nm = VMMAX(VMIN(nm, pm), 0xF0F0u, nm, pm); \
+    } \
+    if (sub_stages >= 2) { \
+        __m512i pk = _mm512_shuffle_epi32(nk, (_MM_PERM_ENUM)0x4E); \
+        nk = VMMAX(VMIN(nk, pk), 0xCCCCu, nk, pk); \
+        __m512i pm = _mm512_shuffle_epi32(nm, (_MM_PERM_ENUM)0x4E); \
+        nm = VMMAX(VMIN(nm, pm), 0xCCCCu, nm, pm); \
+    } \
+    __m512i pk = _mm512_shuffle_epi32(nk, (_MM_PERM_ENUM)0xB1); \
     nk = VMMAX(VMIN(nk, pk), 0xAAAAu, nk, pk); \
-    pm = _mm512_shuffle_epi32(nm, (_MM_PERM_ENUM)0xB1); \
-    nm = VMMAX(VMIN(nm, pm), 0xAAAAu, nm, pm); \
-    *vk = nk; *vm = nm; \
-} \
-static inline void PFX##_lane_r8(__m512i *vk, __m512i *vm) { \
-    const __m512i perm = _mm512_setr_epi32(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0); \
-    __m512i a = *vk, vp = _mm512_permutexvar_epi32(perm, *vm); \
-    __m512i lo = VMIN(a, vp), hi = VMAX(a, vp); \
-    __m512i nk = _mm512_mask_mov_epi32(lo, 0xFF00u, hi); \
-    __m512i nm = _mm512_permutexvar_epi32(perm, _mm512_mask_mov_epi32(hi, 0xFF00u, lo)); \
-    __m512i pk = _mm512_shuffle_i32x4(nk, nk, 0xB1); \
-    nk = VMMAX(VMIN(nk, pk), 0xF0F0u, nk, pk); \
-    __m512i pm = _mm512_shuffle_i32x4(nm, nm, 0xB1); \
-    nm = VMMAX(VMIN(nm, pm), 0xF0F0u, nm, pm); \
-    pk = _mm512_shuffle_epi32(nk, (_MM_PERM_ENUM)0x4E); \
-    nk = VMMAX(VMIN(nk, pk), 0xCCCCu, nk, pk); \
-    pm = _mm512_shuffle_epi32(nm, (_MM_PERM_ENUM)0x4E); \
-    nm = VMMAX(VMIN(nm, pm), 0xCCCCu, nm, pm); \
-    pk = _mm512_shuffle_epi32(nk, (_MM_PERM_ENUM)0xB1); \
-    nk = VMMAX(VMIN(nk, pk), 0xAAAAu, nk, pk); \
-    pm = _mm512_shuffle_epi32(nm, (_MM_PERM_ENUM)0xB1); \
+    __m512i pm = _mm512_shuffle_epi32(nm, (_MM_PERM_ENUM)0xB1); \
     nm = VMMAX(VMIN(nm, pm), 0xAAAAu, nm, pm); \
     *vk = nk; *vm = nm; \
 }
@@ -870,61 +826,6 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
     STORE512((out) + (7 - (j)) * (M_tot) + (dr),  tt512_rev16_i32(_mm512_shuffle_i32x4((a), (b), 0xDD))); \
 } while (0)
 
-#define TT512_32_DEF_R_1ST2(PFX, TY, MM, RN, LFN) \
-TTSORT_NOINLINE static void PFX##_##RN##_1st2(TY *src, TY *dst, long long M) { \
-    long long H = M >> 1, h = H * 16; \
-    for (long long i = 0; i < (H >> 1); i++) { \
-        long long o1 = i * 16, o2 = (H - 1 - i) * 16; \
-        __m512i a0 = LOAD512(src + o1), b1 = LOAD512(src + h + o2); LFN(&a0, &b1); \
-        __m512i b0 = LOAD512(src + o2), a1 = LOAD512(src + h + o1); LFN(&b0, &a1); \
-        MM(a0, a1); MM(b0, b1); \
-        STORE512(dst + o1, a0); STORE512(dst + h + o1, a1); \
-        STORE512(dst + o2, b0); STORE512(dst + h + o2, b1); \
-    } \
-}
-#define TT512_32_DEF_R_2ST4(PFX, TY, MM, RN, LFN) \
-TTSORT_NOINLINE static void PFX##_##RN##_2st4(TY *src, TY *dst, long long M) { \
-    long long Q = M >> 2, q = Q * 16; \
-    for (long long i = 0; i < (Q >> 1); i++) { \
-        long long o1 = i * 16, o2 = (Q - 1 - i) * 16; \
-        __m512i a0 = LOAD512(src + 0*q + o1), b3 = LOAD512(src + 3*q + o2); LFN(&a0, &b3); \
-        __m512i a1 = LOAD512(src + 1*q + o1), b2 = LOAD512(src + 2*q + o2); LFN(&a1, &b2); \
-        __m512i b0 = LOAD512(src + 0*q + o2), a3 = LOAD512(src + 3*q + o1); LFN(&b0, &a3); \
-        __m512i b1 = LOAD512(src + 1*q + o2), a2 = LOAD512(src + 2*q + o1); LFN(&b1, &a2); \
-        MM(a0, a2); MM(a1, a3); MM(a0, a1); MM(a2, a3); \
-        STORE512(dst + 0*q + o1, a0); STORE512(dst + 1*q + o1, a1); \
-        STORE512(dst + 2*q + o1, a2); STORE512(dst + 3*q + o1, a3); \
-        MM(b0, b2); MM(b1, b3); MM(b0, b1); MM(b2, b3); \
-        STORE512(dst + 0*q + o2, b0); STORE512(dst + 1*q + o2, b1); \
-        STORE512(dst + 2*q + o2, b2); STORE512(dst + 3*q + o2, b3); \
-    } \
-}
-#define TT512_32_DEF_R_3ST8(PFX, TY, MM, RN, LFN) \
-TTSORT_NOINLINE static void PFX##_##RN##_3st8(TY *src, TY *dst, long long M) { \
-    long long P = M >> 3, p = P * 16; \
-    for (long long i = 0; i < (P >> 1); i++) { \
-        long long o1 = i * 16, o2 = (P - 1 - i) * 16; \
-        __m512i a0 = LOAD512(src + 0*p + o1), b7 = LOAD512(src + 7*p + o2); LFN(&a0, &b7); \
-        __m512i a1 = LOAD512(src + 1*p + o1), b6 = LOAD512(src + 6*p + o2); LFN(&a1, &b6); \
-        __m512i a2 = LOAD512(src + 2*p + o1), b5 = LOAD512(src + 5*p + o2); LFN(&a2, &b5); \
-        __m512i a3 = LOAD512(src + 3*p + o1), b4 = LOAD512(src + 4*p + o2); LFN(&a3, &b4); \
-        __m512i b0 = LOAD512(src + 0*p + o2), a7 = LOAD512(src + 7*p + o1); LFN(&b0, &a7); \
-        __m512i b1 = LOAD512(src + 1*p + o2), a6 = LOAD512(src + 6*p + o1); LFN(&b1, &a6); \
-        __m512i b2 = LOAD512(src + 2*p + o2), a5 = LOAD512(src + 5*p + o1); LFN(&b2, &a5); \
-        __m512i b3 = LOAD512(src + 3*p + o2), a4 = LOAD512(src + 4*p + o1); LFN(&b3, &a4); \
-        TT512_32_VMERGE8_MM(MM, a0, a1, a2, a3, a4, a5, a6, a7); \
-        STORE512(dst + 0*p + o1, a0); STORE512(dst + 1*p + o1, a1); \
-        STORE512(dst + 2*p + o1, a2); STORE512(dst + 3*p + o1, a3); \
-        STORE512(dst + 4*p + o1, a4); STORE512(dst + 5*p + o1, a5); \
-        STORE512(dst + 6*p + o1, a6); STORE512(dst + 7*p + o1, a7); \
-        TT512_32_VMERGE8_MM(MM, b0, b1, b2, b3, b4, b5, b6, b7); \
-        STORE512(dst + 0*p + o2, b0); STORE512(dst + 1*p + o2, b1); \
-        STORE512(dst + 2*p + o2, b2); STORE512(dst + 3*p + o2, b3); \
-        STORE512(dst + 4*p + o2, b4); STORE512(dst + 5*p + o2, b5); \
-        STORE512(dst + 6*p + o2, b6); STORE512(dst + 7*p + o2, b7); \
-    } \
-}
-
 #define DEF_TT512_32_VPM(PFX, TY, MM) \
 TTSORT_NOINLINE static void PFX##_vmerge16_transpose_ip(TY *x, int down) { \
     TT512_32_VMERGE16_TRANSPOSE_CORE(MM, x); \
@@ -1119,15 +1020,97 @@ static void PFX##_vmerge_transpose_ip(TY *x, long long M, int down) { \
     } \
     for (int i = 0; i < 8; i++) PFX##_vmerge_transpose_ip(x + p * i, P, down); \
 } \
+TTSORT_NOINLINE static void PFX##_r_1st2(TY *src, TY *dst, long long M, int round) { \
+    const __m512i tt_p4 = _mm512_setr_epi32(7,6,5,4,3,2,1,0,15,14,13,12,11,10,9,8); \
+    const __m512i tt_p8 = _mm512_setr_epi32(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0); \
+    long long H = M >> 1, h = H * 16; \
+    for (long long i = 0; i < (H >> 1); i++) { \
+        long long o1 = i * 16, o2 = (H - 1 - i) * 16; \
+        __m512i a0 = LOAD512(src + o1), b1 = LOAD512(src + h + o2); \
+        __m512i b0 = LOAD512(src + o2), a1 = LOAD512(src + h + o1); \
+        int r = round; TT512_HIDE(r); \
+        if (r == 1)      { PFX##_lane_r1(&a0, &b1); PFX##_lane_r1(&b0, &a1); } \
+        else if (r == 2) { PFX##_lane_r2(&a0, &b1); PFX##_lane_r2(&b0, &a1); } \
+        else if (r == 4) { PFX##_lane_perm(&a0, &b1, tt_p4, 0xF0F0u, 2); PFX##_lane_perm(&b0, &a1, tt_p4, 0xF0F0u, 2); } \
+        else             { PFX##_lane_perm(&a0, &b1, tt_p8, 0xFF00u, 3); PFX##_lane_perm(&b0, &a1, tt_p8, 0xFF00u, 3); } \
+        MM(a0, a1); MM(b0, b1); \
+        STORE512(dst + o1, a0); STORE512(dst + h + o1, a1); \
+        STORE512(dst + o2, b0); STORE512(dst + h + o2, b1); \
+    } \
+} \
+TTSORT_NOINLINE static void PFX##_r_2st4(TY *src, TY *dst, long long M, int round) { \
+    const __m512i tt_p4 = _mm512_setr_epi32(7,6,5,4,3,2,1,0,15,14,13,12,11,10,9,8); \
+    const __m512i tt_p8 = _mm512_setr_epi32(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0); \
+    long long Q = M >> 2, q = Q * 16; \
+    for (long long i = 0; i < (Q >> 1); i++) { \
+        long long o1 = i * 16, o2 = (Q - 1 - i) * 16; \
+        __m512i a0 = LOAD512(src + 0*q + o1), b3 = LOAD512(src + 3*q + o2); \
+        __m512i a1 = LOAD512(src + 1*q + o1), b2 = LOAD512(src + 2*q + o2); \
+        __m512i b0 = LOAD512(src + 0*q + o2), a3 = LOAD512(src + 3*q + o1); \
+        __m512i b1 = LOAD512(src + 1*q + o2), a2 = LOAD512(src + 2*q + o1); \
+        int r = round; TT512_HIDE(r); \
+        if (r == 1)      { PFX##_lane_r1(&a0,&b3); PFX##_lane_r1(&a1,&b2); PFX##_lane_r1(&b0,&a3); PFX##_lane_r1(&b1,&a2); } \
+        else if (r == 2) { PFX##_lane_r2(&a0,&b3); PFX##_lane_r2(&a1,&b2); PFX##_lane_r2(&b0,&a3); PFX##_lane_r2(&b1,&a2); } \
+        else if (r == 4) { PFX##_lane_perm(&a0,&b3,tt_p4,0xF0F0u,2); PFX##_lane_perm(&a1,&b2,tt_p4,0xF0F0u,2); \
+                           PFX##_lane_perm(&b0,&a3,tt_p4,0xF0F0u,2); PFX##_lane_perm(&b1,&a2,tt_p4,0xF0F0u,2); } \
+        else             { PFX##_lane_perm(&a0,&b3,tt_p8,0xFF00u,3); PFX##_lane_perm(&a1,&b2,tt_p8,0xFF00u,3); \
+                           PFX##_lane_perm(&b0,&a3,tt_p8,0xFF00u,3); PFX##_lane_perm(&b1,&a2,tt_p8,0xFF00u,3); } \
+        MM(a0, a2); MM(a1, a3); MM(a0, a1); MM(a2, a3); \
+        STORE512(dst + 0*q + o1, a0); STORE512(dst + 1*q + o1, a1); \
+        STORE512(dst + 2*q + o1, a2); STORE512(dst + 3*q + o1, a3); \
+        MM(b0, b2); MM(b1, b3); MM(b0, b1); MM(b2, b3); \
+        STORE512(dst + 0*q + o2, b0); STORE512(dst + 1*q + o2, b1); \
+        STORE512(dst + 2*q + o2, b2); STORE512(dst + 3*q + o2, b3); \
+    } \
+} \
+TTSORT_NOINLINE static void PFX##_r_3st8(TY *src, TY *dst, long long M, int round) { \
+    const __m512i tt_p4 = _mm512_setr_epi32(7,6,5,4,3,2,1,0,15,14,13,12,11,10,9,8); \
+    const __m512i tt_p8 = _mm512_setr_epi32(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0); \
+    long long P = M >> 3, p = P * 16; \
+    for (long long i = 0; i < (P >> 1); i++) { \
+        long long o1 = i * 16, o2 = (P - 1 - i) * 16; \
+        __m512i a0 = LOAD512(src + 0*p + o1), b7 = LOAD512(src + 7*p + o2); \
+        __m512i a1 = LOAD512(src + 1*p + o1), b6 = LOAD512(src + 6*p + o2); \
+        __m512i a2 = LOAD512(src + 2*p + o1), b5 = LOAD512(src + 5*p + o2); \
+        __m512i a3 = LOAD512(src + 3*p + o1), b4 = LOAD512(src + 4*p + o2); \
+        __m512i b0 = LOAD512(src + 0*p + o2), a7 = LOAD512(src + 7*p + o1); \
+        __m512i b1 = LOAD512(src + 1*p + o2), a6 = LOAD512(src + 6*p + o1); \
+        __m512i b2 = LOAD512(src + 2*p + o2), a5 = LOAD512(src + 5*p + o1); \
+        __m512i b3 = LOAD512(src + 3*p + o2), a4 = LOAD512(src + 4*p + o1); \
+        int r = round; TT512_HIDE(r); \
+        if (r == 1)      { PFX##_lane_r1(&a0,&b7); PFX##_lane_r1(&a1,&b6); PFX##_lane_r1(&a2,&b5); PFX##_lane_r1(&a3,&b4); \
+                           PFX##_lane_r1(&b0,&a7); PFX##_lane_r1(&b1,&a6); PFX##_lane_r1(&b2,&a5); PFX##_lane_r1(&b3,&a4); } \
+        else if (r == 2) { PFX##_lane_r2(&a0,&b7); PFX##_lane_r2(&a1,&b6); PFX##_lane_r2(&a2,&b5); PFX##_lane_r2(&a3,&b4); \
+                           PFX##_lane_r2(&b0,&a7); PFX##_lane_r2(&b1,&a6); PFX##_lane_r2(&b2,&a5); PFX##_lane_r2(&b3,&a4); } \
+        else if (r == 4) { PFX##_lane_perm(&a0,&b7,tt_p4,0xF0F0u,2); PFX##_lane_perm(&a1,&b6,tt_p4,0xF0F0u,2); \
+                           PFX##_lane_perm(&a2,&b5,tt_p4,0xF0F0u,2); PFX##_lane_perm(&a3,&b4,tt_p4,0xF0F0u,2); \
+                           PFX##_lane_perm(&b0,&a7,tt_p4,0xF0F0u,2); PFX##_lane_perm(&b1,&a6,tt_p4,0xF0F0u,2); \
+                           PFX##_lane_perm(&b2,&a5,tt_p4,0xF0F0u,2); PFX##_lane_perm(&b3,&a4,tt_p4,0xF0F0u,2); } \
+        else             { PFX##_lane_perm(&a0,&b7,tt_p8,0xFF00u,3); PFX##_lane_perm(&a1,&b6,tt_p8,0xFF00u,3); \
+                           PFX##_lane_perm(&a2,&b5,tt_p8,0xFF00u,3); PFX##_lane_perm(&a3,&b4,tt_p8,0xFF00u,3); \
+                           PFX##_lane_perm(&b0,&a7,tt_p8,0xFF00u,3); PFX##_lane_perm(&b1,&a6,tt_p8,0xFF00u,3); \
+                           PFX##_lane_perm(&b2,&a5,tt_p8,0xFF00u,3); PFX##_lane_perm(&b3,&a4,tt_p8,0xFF00u,3); } \
+        TT512_32_VMERGE8_MM(MM, a0, a1, a2, a3, a4, a5, a6, a7); \
+        STORE512(dst + 0*p + o1, a0); STORE512(dst + 1*p + o1, a1); \
+        STORE512(dst + 2*p + o1, a2); STORE512(dst + 3*p + o1, a3); \
+        STORE512(dst + 4*p + o1, a4); STORE512(dst + 5*p + o1, a5); \
+        STORE512(dst + 6*p + o1, a6); STORE512(dst + 7*p + o1, a7); \
+        TT512_32_VMERGE8_MM(MM, b0, b1, b2, b3, b4, b5, b6, b7); \
+        STORE512(dst + 0*p + o2, b0); STORE512(dst + 1*p + o2, b1); \
+        STORE512(dst + 2*p + o2, b2); STORE512(dst + 3*p + o2, b3); \
+        STORE512(dst + 4*p + o2, b4); STORE512(dst + 5*p + o2, b5); \
+        STORE512(dst + 6*p + o2, b6); STORE512(dst + 7*p + o2, b7); \
+    } \
+} \
 TTSORT_NOINLINE static void PFX##_vpm_finish(TY *x, TY *tmp, long long M, int down) { \
     TY *dst = tmp ? tmp : x; \
     PFX##_vpm_vsort(x, M); \
     if (M == 32 || M == 512) { \
         long long H = M >> 1, h = H * 16; \
-        PFX##_r1_1st2(x, x, M); PFX##_vmerge_up(x, H); PFX##_vmerge_up(x + h, H); \
-        PFX##_r2_1st2(x, x, M); PFX##_vmerge_up(x, H); PFX##_vmerge_up(x + h, H); \
-        PFX##_r4_1st2(x, x, M); PFX##_vmerge_up(x, H); PFX##_vmerge_up(x + h, H); \
-        PFX##_r8_1st2(x, dst, M); \
+        PFX##_r_1st2(x, x, M, 1); PFX##_vmerge_up(x, H); PFX##_vmerge_up(x + h, H); \
+        PFX##_r_1st2(x, x, M, 2); PFX##_vmerge_up(x, H); PFX##_vmerge_up(x + h, H); \
+        PFX##_r_1st2(x, x, M, 4); PFX##_vmerge_up(x, H); PFX##_vmerge_up(x + h, H); \
+        PFX##_r_1st2(x, dst, M, 8); \
         if (tmp) { \
             PFX##_vmerge_transpose_out(tmp, x, H, M, 0, down); \
             PFX##_vmerge_transpose_out(tmp + h, x, H, M, H, down); \
@@ -1137,40 +1120,25 @@ TTSORT_NOINLINE static void PFX##_vpm_finish(TY *x, TY *tmp, long long M, int do
         } \
     } else if (M == 128 || M == 2048) { \
         long long P = M >> 3, p = P * 16; \
-        PFX##_r1_3st8(x, x, M); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
-        PFX##_r2_3st8(x, x, M); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
-        PFX##_r4_3st8(x, x, M); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
-        PFX##_r8_3st8(x, dst, M); \
+        PFX##_r_3st8(x, x, M, 1); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
+        PFX##_r_3st8(x, x, M, 2); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
+        PFX##_r_3st8(x, x, M, 4); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
+        PFX##_r_3st8(x, dst, M, 8); \
         if (tmp) { for (int i = 0; i < 8; i++) PFX##_vmerge_transpose_out(tmp + p * i, x, P, M, P * i, down); } \
         else     { for (int i = 0; i < 8; i++) PFX##_vmerge_transpose_ip(x + p * i, P, down); } \
     } else { \
         long long Q = M >> 2, q = Q * 16; \
-        PFX##_r1_2st4(x, x, M); for (int i = 0; i < 4; i++) PFX##_vmerge_up(x + q * i, Q); \
-        PFX##_r2_2st4(x, x, M); for (int i = 0; i < 4; i++) PFX##_vmerge_up(x + q * i, Q); \
-        PFX##_r4_2st4(x, x, M); for (int i = 0; i < 4; i++) PFX##_vmerge_up(x + q * i, Q); \
-        PFX##_r8_2st4(x, dst, M); \
+        PFX##_r_2st4(x, x, M, 1); for (int i = 0; i < 4; i++) PFX##_vmerge_up(x + q * i, Q); \
+        PFX##_r_2st4(x, x, M, 2); for (int i = 0; i < 4; i++) PFX##_vmerge_up(x + q * i, Q); \
+        PFX##_r_2st4(x, x, M, 4); for (int i = 0; i < 4; i++) PFX##_vmerge_up(x + q * i, Q); \
+        PFX##_r_2st4(x, dst, M, 8); \
         if (tmp) { for (int i = 0; i < 4; i++) PFX##_vmerge_transpose_out(tmp + q * i, x, Q, M, Q * i, down); } \
         else     { for (int i = 0; i < 4; i++) PFX##_vmerge_transpose_ip(x + q * i, Q, down); } \
     } \
     if (!tmp) tt512_permute_64B_inplace((unsigned char *)x, M, 4, down); \
 }
 
-TT512_32_DEF_R_1ST2(tt512_32, int32_t, MINMAX32_512, r1, tt512_32_lane_r1)
-TT512_32_DEF_R_1ST2(tt512_32, int32_t, MINMAX32_512, r2, tt512_32_lane_r2)
-TT512_32_DEF_R_1ST2(tt512_32, int32_t, MINMAX32_512, r4, tt512_32_lane_r4)
-TT512_32_DEF_R_1ST2(tt512_32, int32_t, MINMAX32_512, r8, tt512_32_lane_r8)
-TT512_32_DEF_R_2ST4(tt512_32, int32_t, MINMAX32_512, r1, tt512_32_lane_r1)
-TT512_32_DEF_R_2ST4(tt512_32, int32_t, MINMAX32_512, r2, tt512_32_lane_r2)
-TT512_32_DEF_R_2ST4(tt512_32, int32_t, MINMAX32_512, r4, tt512_32_lane_r4)
-TT512_32_DEF_R_2ST4(tt512_32, int32_t, MINMAX32_512, r8, tt512_32_lane_r8)
-TT512_32_DEF_R_3ST8(tt512_32, int32_t, MINMAX32_512, r1, tt512_32_lane_r1)
-TT512_32_DEF_R_3ST8(tt512_32, int32_t, MINMAX32_512, r2, tt512_32_lane_r2)
-TT512_32_DEF_R_3ST8(tt512_32, int32_t, MINMAX32_512, r4, tt512_32_lane_r4)
-TT512_32_DEF_R_3ST8(tt512_32, int32_t, MINMAX32_512, r8, tt512_32_lane_r8)
 DEF_TT512_32_VPM(tt512_32,  int32_t,  MINMAX32_512)
-#undef TT512_32_DEF_R_1ST2
-#undef TT512_32_DEF_R_2ST4
-#undef TT512_32_DEF_R_3ST8
 #undef DEF_TT512_32_VPM
 #undef TT512_32_VMERGE16_TRANSPOSE_CORE
 #undef TT512_32_VMERGE8_MM
@@ -1452,8 +1420,7 @@ static inline void PFX##_lane_r2(__m512i *vk, __m512i *vm) { \
     *vk = VMMAX(VMIN(nk, pk), 0xAAu, nk, pk); \
     *vm = VMMAX(VMIN(nm, pm), 0xAAu, nm, pm); \
 } \
-static inline void PFX##_lane_r4(__m512i *vk, __m512i *vm) { \
-    const __m512i p4 = _mm512_setr_epi64(7,6,5,4,3,2,1,0); \
+static inline void PFX##_lane_r4(__m512i *vk, __m512i *vm, __m512i p4) { \
     __m512i a = *vk, vp = _mm512_permutexvar_epi64(p4, *vm); \
     __m512i lo = VMIN(a, vp), hi = VMAX(a, vp); \
     __m512i nk = _mm512_mask_mov_epi64(lo, 0xF0u, hi); \
@@ -1855,61 +1822,6 @@ TTSORT_NOINLINE static void tt512_64_merge_64to128(int64_t *x, long long n) {
     MM(v0,v1); MM(v2,v3); MM(v4,v5); MM(v6,v7); \
 } while (0)
 
-#define TT512_64_DEF_R_1ST2(PFX, TY, MM, RN, LFN) \
-TTSORT_NOINLINE static void PFX##_##RN##_1st2(TY *src, TY *dst, long long M) { \
-    long long H = M >> 1, h = H * 8; \
-    for (long long i = 0; i < (H >> 1); i++) { \
-        long long o1 = i * 8, o2 = (H - 1 - i) * 8; \
-        __m512i a0 = LOAD512(src + o1), b1 = LOAD512(src + h + o2); LFN(&a0, &b1); \
-        __m512i b0 = LOAD512(src + o2), a1 = LOAD512(src + h + o1); LFN(&b0, &a1); \
-        MM(a0, a1); MM(b0, b1); \
-        STORE512(dst + o1, a0); STORE512(dst + h + o1, a1); \
-        STORE512(dst + o2, b0); STORE512(dst + h + o2, b1); \
-    } \
-}
-#define TT512_64_DEF_R_2ST4(PFX, TY, MM, RN, LFN) \
-TTSORT_NOINLINE static void PFX##_##RN##_2st4(TY *src, TY *dst, long long M) { \
-    long long Q = M >> 2, q = Q * 8; \
-    for (long long i = 0; i < (Q >> 1); i++) { \
-        long long o1 = i * 8, o2 = (Q - 1 - i) * 8; \
-        __m512i a0 = LOAD512(src + 0*q + o1), b3 = LOAD512(src + 3*q + o2); LFN(&a0, &b3); \
-        __m512i a1 = LOAD512(src + 1*q + o1), b2 = LOAD512(src + 2*q + o2); LFN(&a1, &b2); \
-        __m512i b0 = LOAD512(src + 0*q + o2), a3 = LOAD512(src + 3*q + o1); LFN(&b0, &a3); \
-        __m512i b1 = LOAD512(src + 1*q + o2), a2 = LOAD512(src + 2*q + o1); LFN(&b1, &a2); \
-        MM(a0, a2); MM(a1, a3); MM(a0, a1); MM(a2, a3); \
-        STORE512(dst + 0*q + o1, a0); STORE512(dst + 1*q + o1, a1); \
-        STORE512(dst + 2*q + o1, a2); STORE512(dst + 3*q + o1, a3); \
-        MM(b0, b2); MM(b1, b3); MM(b0, b1); MM(b2, b3); \
-        STORE512(dst + 0*q + o2, b0); STORE512(dst + 1*q + o2, b1); \
-        STORE512(dst + 2*q + o2, b2); STORE512(dst + 3*q + o2, b3); \
-    } \
-}
-#define TT512_64_DEF_R_3ST8(PFX, TY, MM, RN, LFN) \
-TTSORT_NOINLINE static void PFX##_##RN##_3st8(TY *src, TY *dst, long long M) { \
-    long long P = M >> 3, p = P * 8; \
-    for (long long i = 0; i < (P >> 1); i++) { \
-        long long o1 = i * 8, o2 = (P - 1 - i) * 8; \
-        __m512i a0 = LOAD512(src + 0*p + o1), b7 = LOAD512(src + 7*p + o2); LFN(&a0, &b7); \
-        __m512i a1 = LOAD512(src + 1*p + o1), b6 = LOAD512(src + 6*p + o2); LFN(&a1, &b6); \
-        __m512i a2 = LOAD512(src + 2*p + o1), b5 = LOAD512(src + 5*p + o2); LFN(&a2, &b5); \
-        __m512i a3 = LOAD512(src + 3*p + o1), b4 = LOAD512(src + 4*p + o2); LFN(&a3, &b4); \
-        __m512i b0 = LOAD512(src + 0*p + o2), a7 = LOAD512(src + 7*p + o1); LFN(&b0, &a7); \
-        __m512i b1 = LOAD512(src + 1*p + o2), a6 = LOAD512(src + 6*p + o1); LFN(&b1, &a6); \
-        __m512i b2 = LOAD512(src + 2*p + o2), a5 = LOAD512(src + 5*p + o1); LFN(&b2, &a5); \
-        __m512i b3 = LOAD512(src + 3*p + o2), a4 = LOAD512(src + 4*p + o1); LFN(&b3, &a4); \
-        TT512_64_VMERGE8_MM(MM, a0, a1, a2, a3, a4, a5, a6, a7); \
-        STORE512(dst + 0*p + o1, a0); STORE512(dst + 1*p + o1, a1); \
-        STORE512(dst + 2*p + o1, a2); STORE512(dst + 3*p + o1, a3); \
-        STORE512(dst + 4*p + o1, a4); STORE512(dst + 5*p + o1, a5); \
-        STORE512(dst + 6*p + o1, a6); STORE512(dst + 7*p + o1, a7); \
-        TT512_64_VMERGE8_MM(MM, b0, b1, b2, b3, b4, b5, b6, b7); \
-        STORE512(dst + 0*p + o2, b0); STORE512(dst + 1*p + o2, b1); \
-        STORE512(dst + 2*p + o2, b2); STORE512(dst + 3*p + o2, b3); \
-        STORE512(dst + 4*p + o2, b4); STORE512(dst + 5*p + o2, b5); \
-        STORE512(dst + 6*p + o2, b6); STORE512(dst + 7*p + o2, b7); \
-    } \
-}
-
 #define DEF_TT512_64_VPM(PFX, TY, MM) \
 TTSORT_NOINLINE static void PFX##_vmerge8_transpose_ip(TY *x, int down) { \
     __m512i r0=LOAD512(x+0),  r1=LOAD512(x+8),  r2=LOAD512(x+16), r3=LOAD512(x+24); \
@@ -2093,10 +2005,80 @@ static void PFX##_vmerge_transpose_out(TY *tmp, TY *out, long long M, \
     for (int i = 0; i < 8; i++) \
         PFX##_vmerge_transpose_out(tmp + p * i, out, P, M_tot, rb + P * i, down); \
 } \
+TTSORT_NOINLINE static void PFX##_r_1st2(TY *src, TY *dst, long long M, int round) { \
+    const __m512i tt_p4 = _mm512_setr_epi64(7,6,5,4,3,2,1,0); \
+    long long H = M >> 1, h = H * 8; \
+    for (long long i = 0; i < (H >> 1); i++) { \
+        long long o1 = i * 8, o2 = (H - 1 - i) * 8; \
+        __m512i a0 = LOAD512(src + o1), b1 = LOAD512(src + h + o2); \
+        __m512i b0 = LOAD512(src + o2), a1 = LOAD512(src + h + o1); \
+        int r = round; TT512_HIDE(r); \
+        if (r == 1)      { PFX##_lane_r1(&a0, &b1); PFX##_lane_r1(&b0, &a1); } \
+        else if (r == 2) { PFX##_lane_r2(&a0, &b1); PFX##_lane_r2(&b0, &a1); } \
+        else             { PFX##_lane_r4(&a0, &b1, tt_p4); PFX##_lane_r4(&b0, &a1, tt_p4); } \
+        MM(a0, a1); MM(b0, b1); \
+        STORE512(dst + o1, a0); STORE512(dst + h + o1, a1); \
+        STORE512(dst + o2, b0); STORE512(dst + h + o2, b1); \
+    } \
+} \
+TTSORT_NOINLINE static void PFX##_r_2st4(TY *src, TY *dst, long long M, int round) { \
+    const __m512i tt_p4 = _mm512_setr_epi64(7,6,5,4,3,2,1,0); \
+    long long Q = M >> 2, q = Q * 8; \
+    for (long long i = 0; i < (Q >> 1); i++) { \
+        long long o1 = i * 8, o2 = (Q - 1 - i) * 8; \
+        __m512i a0 = LOAD512(src + 0*q + o1), b3 = LOAD512(src + 3*q + o2); \
+        __m512i a1 = LOAD512(src + 1*q + o1), b2 = LOAD512(src + 2*q + o2); \
+        __m512i b0 = LOAD512(src + 0*q + o2), a3 = LOAD512(src + 3*q + o1); \
+        __m512i b1 = LOAD512(src + 1*q + o2), a2 = LOAD512(src + 2*q + o1); \
+        int r = round; TT512_HIDE(r); \
+        if (r == 1)      { PFX##_lane_r1(&a0,&b3); PFX##_lane_r1(&a1,&b2); PFX##_lane_r1(&b0,&a3); PFX##_lane_r1(&b1,&a2); } \
+        else if (r == 2) { PFX##_lane_r2(&a0,&b3); PFX##_lane_r2(&a1,&b2); PFX##_lane_r2(&b0,&a3); PFX##_lane_r2(&b1,&a2); } \
+        else             { PFX##_lane_r4(&a0,&b3,tt_p4); PFX##_lane_r4(&a1,&b2,tt_p4); PFX##_lane_r4(&b0,&a3,tt_p4); PFX##_lane_r4(&b1,&a2,tt_p4); } \
+        MM(a0, a2); MM(a1, a3); MM(a0, a1); MM(a2, a3); \
+        STORE512(dst + 0*q + o1, a0); STORE512(dst + 1*q + o1, a1); \
+        STORE512(dst + 2*q + o1, a2); STORE512(dst + 3*q + o1, a3); \
+        MM(b0, b2); MM(b1, b3); MM(b0, b1); MM(b2, b3); \
+        STORE512(dst + 0*q + o2, b0); STORE512(dst + 1*q + o2, b1); \
+        STORE512(dst + 2*q + o2, b2); STORE512(dst + 3*q + o2, b3); \
+    } \
+} \
+TTSORT_NOINLINE static void PFX##_r_3st8(TY *src, TY *dst, long long M, int round) { \
+    const __m512i tt_p4 = _mm512_setr_epi64(7,6,5,4,3,2,1,0); \
+    long long P = M >> 3, p = P * 8; \
+    for (long long i = 0; i < (P >> 1); i++) { \
+        long long o1 = i * 8, o2 = (P - 1 - i) * 8; \
+        __m512i a0 = LOAD512(src + 0*p + o1), b7 = LOAD512(src + 7*p + o2); \
+        __m512i a1 = LOAD512(src + 1*p + o1), b6 = LOAD512(src + 6*p + o2); \
+        __m512i a2 = LOAD512(src + 2*p + o1), b5 = LOAD512(src + 5*p + o2); \
+        __m512i a3 = LOAD512(src + 3*p + o1), b4 = LOAD512(src + 4*p + o2); \
+        __m512i b0 = LOAD512(src + 0*p + o2), a7 = LOAD512(src + 7*p + o1); \
+        __m512i b1 = LOAD512(src + 1*p + o2), a6 = LOAD512(src + 6*p + o1); \
+        __m512i b2 = LOAD512(src + 2*p + o2), a5 = LOAD512(src + 5*p + o1); \
+        __m512i b3 = LOAD512(src + 3*p + o2), a4 = LOAD512(src + 4*p + o1); \
+        int r = round; TT512_HIDE(r); \
+        if (r == 1)      { PFX##_lane_r1(&a0,&b7); PFX##_lane_r1(&a1,&b6); PFX##_lane_r1(&a2,&b5); PFX##_lane_r1(&a3,&b4); \
+                           PFX##_lane_r1(&b0,&a7); PFX##_lane_r1(&b1,&a6); PFX##_lane_r1(&b2,&a5); PFX##_lane_r1(&b3,&a4); } \
+        else if (r == 2) { PFX##_lane_r2(&a0,&b7); PFX##_lane_r2(&a1,&b6); PFX##_lane_r2(&a2,&b5); PFX##_lane_r2(&a3,&b4); \
+                           PFX##_lane_r2(&b0,&a7); PFX##_lane_r2(&b1,&a6); PFX##_lane_r2(&b2,&a5); PFX##_lane_r2(&b3,&a4); } \
+        else             { PFX##_lane_r4(&a0,&b7,tt_p4); PFX##_lane_r4(&a1,&b6,tt_p4); PFX##_lane_r4(&a2,&b5,tt_p4); PFX##_lane_r4(&a3,&b4,tt_p4); \
+                           PFX##_lane_r4(&b0,&a7,tt_p4); PFX##_lane_r4(&b1,&a6,tt_p4); PFX##_lane_r4(&b2,&a5,tt_p4); PFX##_lane_r4(&b3,&a4,tt_p4); } \
+        TT512_64_VMERGE8_MM(MM, a0, a1, a2, a3, a4, a5, a6, a7); \
+        STORE512(dst + 0*p + o1, a0); STORE512(dst + 1*p + o1, a1); \
+        STORE512(dst + 2*p + o1, a2); STORE512(dst + 3*p + o1, a3); \
+        STORE512(dst + 4*p + o1, a4); STORE512(dst + 5*p + o1, a5); \
+        STORE512(dst + 6*p + o1, a6); STORE512(dst + 7*p + o1, a7); \
+        TT512_64_VMERGE8_MM(MM, b0, b1, b2, b3, b4, b5, b6, b7); \
+        STORE512(dst + 0*p + o2, b0); STORE512(dst + 1*p + o2, b1); \
+        STORE512(dst + 2*p + o2, b2); STORE512(dst + 3*p + o2, b3); \
+        STORE512(dst + 4*p + o2, b4); STORE512(dst + 5*p + o2, b5); \
+        STORE512(dst + 6*p + o2, b6); STORE512(dst + 7*p + o2, b7); \
+    } \
+} \
 TTSORT_NOINLINE static void PFX##_vpm_finish(TY *x, TY *tmp, long long M, int down) { \
     TY *dst = tmp ? tmp : x; \
     PFX##_vpm_vsort(x, M); \
     if (M == 16) { \
+        const __m512i p4 = _mm512_setr_epi64(7,6,5,4,3,2,1,0); \
         for (int k = 0; k < 8; k++) { \
             __m512i vk = LOAD512(x + 8*k), vm = LOAD512(x + 8*(15 - k)); \
             PFX##_lane_r1(&vk, &vm); \
@@ -2111,16 +2093,16 @@ TTSORT_NOINLINE static void PFX##_vpm_finish(TY *x, TY *tmp, long long M, int do
         PFX##_vmerge_16(x); \
         for (int k = 0; k < 8; k++) { \
             __m512i vk = LOAD512(x + 8*k), vm = LOAD512(x + 8*(15 - k)); \
-            PFX##_lane_r4(&vk, &vm); \
+            PFX##_lane_r4(&vk, &vm, p4); \
             STORE512(dst + 8*k, vk); STORE512(dst + 8*(15 - k), vm); \
         } \
         if (tmp) PFX##_vmerge16_transpose_out(tmp, x, 16, 0, down); \
         else     PFX##_vmerge16_transpose_ip(x, down); \
     } else if (M == 32 || M == 512) { \
         long long H = M >> 1, h = H * 8; \
-        PFX##_r1_1st2(x, x, M); PFX##_vmerge_up(x, H); PFX##_vmerge_up(x + h, H); \
-        PFX##_r2_1st2(x, x, M); PFX##_vmerge_up(x, H); PFX##_vmerge_up(x + h, H); \
-        PFX##_r4_1st2(x, dst, M); \
+        PFX##_r_1st2(x, x, M, 1); PFX##_vmerge_up(x, H); PFX##_vmerge_up(x + h, H); \
+        PFX##_r_1st2(x, x, M, 2); PFX##_vmerge_up(x, H); PFX##_vmerge_up(x + h, H); \
+        PFX##_r_1st2(x, dst, M, 4); \
         if (tmp) { \
             PFX##_vmerge_transpose_out(tmp, x, H, M, 0, down); \
             PFX##_vmerge_transpose_out(tmp + h, x, H, M, H, down); \
@@ -2130,92 +2112,26 @@ TTSORT_NOINLINE static void PFX##_vpm_finish(TY *x, TY *tmp, long long M, int do
         } \
     } else if (M == 128 || M == 2048) { \
         long long P = M >> 3, p = P * 8; \
-        PFX##_r1_3st8(x, x, M); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
-        PFX##_r2_3st8(x, x, M); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
-        PFX##_r4_3st8(x, dst, M); \
+        PFX##_r_3st8(x, x, M, 1); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
+        PFX##_r_3st8(x, x, M, 2); for (int i = 0; i < 8; i++) PFX##_vmerge_up(x + p * i, P); \
+        PFX##_r_3st8(x, dst, M, 4); \
         if (tmp) { for (int i = 0; i < 8; i++) PFX##_vmerge_transpose_out(tmp + p * i, x, P, M, P * i, down); } \
         else     { for (int i = 0; i < 8; i++) PFX##_vmerge_transpose_ip(x + p * i, P, down); } \
     } else { \
         long long Q = M >> 2, q = Q * 8; \
-        PFX##_r1_2st4(x, x, M); for (int i = 0; i < 4; i++) PFX##_vmerge_up(x + q * i, Q); \
-        PFX##_r2_2st4(x, x, M); for (int i = 0; i < 4; i++) PFX##_vmerge_up(x + q * i, Q); \
-        PFX##_r4_2st4(x, dst, M); \
+        PFX##_r_2st4(x, x, M, 1); for (int i = 0; i < 4; i++) PFX##_vmerge_up(x + q * i, Q); \
+        PFX##_r_2st4(x, x, M, 2); for (int i = 0; i < 4; i++) PFX##_vmerge_up(x + q * i, Q); \
+        PFX##_r_2st4(x, dst, M, 4); \
         if (tmp) { for (int i = 0; i < 4; i++) PFX##_vmerge_transpose_out(tmp + q * i, x, Q, M, Q * i, down); } \
         else     { for (int i = 0; i < 4; i++) PFX##_vmerge_transpose_ip(x + q * i, Q, down); } \
     } \
     if (!tmp) tt512_permute_64B_inplace((unsigned char *)x, M, 3, down); \
 }
 
-TT512_64_DEF_R_1ST2(tt512_64,  int64_t,  MINMAX64_512,  r1, tt512_64_lane_r1)
-TT512_64_DEF_R_1ST2(tt512_64,  int64_t,  MINMAX64_512,  r2, tt512_64_lane_r2)
-TT512_64_DEF_R_1ST2(tt512_64,  int64_t,  MINMAX64_512,  r4, tt512_64_lane_r4)
-TT512_64_DEF_R_2ST4(tt512_64,  int64_t,  MINMAX64_512,  r1, tt512_64_lane_r1)
-TT512_64_DEF_R_2ST4(tt512_64,  int64_t,  MINMAX64_512,  r2, tt512_64_lane_r2)
-TT512_64_DEF_R_2ST4(tt512_64,  int64_t,  MINMAX64_512,  r4, tt512_64_lane_r4)
-TT512_64_DEF_R_3ST8(tt512_64,  int64_t,  MINMAX64_512,  r1, tt512_64_lane_r1)
-TT512_64_DEF_R_3ST8(tt512_64,  int64_t,  MINMAX64_512,  r2, tt512_64_lane_r2)
-TT512_64_DEF_R_3ST8(tt512_64,  int64_t,  MINMAX64_512,  r4, tt512_64_lane_r4)
-TT512_64_DEF_R_1ST2(tt512_u64, uint64_t, MINMAX64U_512, r1, tt512_u64_lane_r1)
-TT512_64_DEF_R_1ST2(tt512_u64, uint64_t, MINMAX64U_512, r2, tt512_u64_lane_r2)
-TT512_64_DEF_R_1ST2(tt512_u64, uint64_t, MINMAX64U_512, r4, tt512_u64_lane_r4)
-TT512_64_DEF_R_2ST4(tt512_u64, uint64_t, MINMAX64U_512, r1, tt512_u64_lane_r1)
-TT512_64_DEF_R_2ST4(tt512_u64, uint64_t, MINMAX64U_512, r2, tt512_u64_lane_r2)
-TT512_64_DEF_R_2ST4(tt512_u64, uint64_t, MINMAX64U_512, r4, tt512_u64_lane_r4)
-TT512_64_DEF_R_3ST8(tt512_u64, uint64_t, MINMAX64U_512, r1, tt512_u64_lane_r1)
-TT512_64_DEF_R_3ST8(tt512_u64, uint64_t, MINMAX64U_512, r2, tt512_u64_lane_r2)
-TT512_64_DEF_R_3ST8(tt512_u64, uint64_t, MINMAX64U_512, r4, tt512_u64_lane_r4)
 DEF_TT512_64_VPM(tt512_64,  int64_t,  MINMAX64_512)
 DEF_TT512_64_VPM(tt512_u64, uint64_t, MINMAX64U_512)
-#undef TT512_64_DEF_R_1ST2
-#undef TT512_64_DEF_R_2ST4
-#undef TT512_64_DEF_R_3ST8
 #undef DEF_TT512_64_VPM
 #undef TT512_64_VMERGE8_MM
-
-#if TTSORT_MAX_STACK_BYTES >= 8192
-#define TT512_64_DEF_R_3W32(RN, LFN) \
-TTSORT_NOINLINE static void tt512_64_##RN##_3w32(int64_t *src, int64_t *dst) { \
-    for (int i = 0; i < 16; i++) { \
-        long long o1 = i * 8, o2 = (31 - i) * 8; \
-        __m512i a0 = LOAD512(src + o1),       b2 = LOAD512(src + 512 + o2); LFN(&a0, &b2); \
-        __m512i b0 = LOAD512(src + o2),       a2 = LOAD512(src + 512 + o1); LFN(&b0, &a2); \
-        __m512i a1 = LOAD512(src + 256 + o1), b1 = LOAD512(src + 256 + o2); LFN(&a1, &b1); \
-        MINMAX64_512(a0, a1); MINMAX64_512(a1, a2); MINMAX64_512(a0, a1); \
-        STORE512(dst + o1, a0); STORE512(dst + 256 + o1, a1); STORE512(dst + 512 + o1, a2); \
-        MINMAX64_512(b0, b1); MINMAX64_512(b1, b2); MINMAX64_512(b0, b1); \
-        STORE512(dst + o2, b0); STORE512(dst + 256 + o2, b1); STORE512(dst + 512 + o2, b2); \
-    } \
-}
-TT512_64_DEF_R_3W32(r1, tt512_64_lane_r1)
-TT512_64_DEF_R_3W32(r2, tt512_64_lane_r2)
-TT512_64_DEF_R_3W32(r4, tt512_64_lane_r4)
-#undef TT512_64_DEF_R_3W32
-
-TTSORT_NOINLINE static void tt512_64_vpm_finish_96(int64_t *x) {
-    TTSORT_ALIGN64 int64_t tmp[768];
-    tt512_64_vpm_vsort_48(x);
-    for (int i = 0; i < 24; i++) {
-        __m512i a = LOAD512(x + 8 * i), b = LOAD512(x + 8 * (47 - i));
-        STORE512(x + 8 * i, b); STORE512(x + 8 * (47 - i), a);
-    }
-    tt512_64_vpm_vsort_48(x + 384);
-    for (int i = 0; i < 256; i += 8) {
-        __m512i a = LOAD512(x + i), b = LOAD512(x + 256 + i), c = LOAD512(x + 512 + i);
-        MINMAX64_512(a, b); MINMAX64_512(b, c); MINMAX64_512(a, b);
-        STORE512(x + i, a); STORE512(x + 256 + i, b); STORE512(x + 512 + i, c);
-    }
-    tt512_64_vmerge_up(x, 32); tt512_64_vmerge_up(x + 256, 32); tt512_64_vmerge_up(x + 512, 32);
-    tt512_64_r1_3w32(x, x);
-    tt512_64_vmerge_up(x, 32); tt512_64_vmerge_up(x + 256, 32); tt512_64_vmerge_up(x + 512, 32);
-    tt512_64_r2_3w32(x, x);
-    tt512_64_vmerge_up(x, 32); tt512_64_vmerge_up(x + 256, 32); tt512_64_vmerge_up(x + 512, 32);
-    tt512_64_r4_3w32(x, tmp);
-    tt512_64_vmerge_transpose_out(tmp,       x, 32, 96,  0, 0);
-    tt512_64_vmerge_transpose_out(tmp + 256, x, 32, 96, 32, 0);
-    tt512_64_vmerge_transpose_out(tmp + 512, x, 32, 96, 64, 0);
-    ttsort_secure_zero(tmp, sizeof tmp);
-}
-#endif
 
 #if TTSORT_MAX_STACK_BYTES >= 4096
 TTSORT_NOINLINE static void tt512_64_vpm_leaf_small(int64_t *x, long long n, int down) {
@@ -2376,16 +2292,6 @@ TTSORT_NOINLINE static void tt512_64_sort_pad(int64_t *x, long long n, long long
     ttsort_secure_zero(buf, (size_t)cap * sizeof *buf);
 }
 
-#if TTSORT_MAX_STACK_BYTES >= 8192
-TTSORT_NOINLINE static void tt512_64_sort_pad96(int64_t *x, long long n) {
-    TTSORT_ALIGN64 int64_t buf[768];
-    tt512_64_pad_in(buf, x, n, 768);
-    tt512_64_vpm_finish_96(buf);
-    tt512_64_pad_out(x, buf, n);
-    ttsort_secure_zero(buf, sizeof buf);
-}
-#endif
-
 #define PUB_PFX           tt512_64
 #define PUB_B             avx512
 #define PUB_BITS          64
@@ -2446,8 +2352,6 @@ void ttsort_avx512_int64(int64_t *x, long long n) {
     }
     if (n >= 385 && n < 512) { tt512_64_sort_pad(x, n, 512); return; }
 #if TTSORT_MAX_STACK_BYTES >= 8192
-    if (n == 768)             { tt512_64_vpm_finish_96(x); return; }
-    if (n >= 705 && n < 768)  { tt512_64_sort_pad96(x, n); return; }
     if (n >= 769 && n < 1024){ tt512_64_sort_pad(x, n, 1024); return; }
 #endif
     tt512_64_sort_tail(x, n);
@@ -2579,40 +2483,18 @@ static inline __m512i tt512_f64_flip_v(__m512i v) {
 } while (0)
 
 #if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
-#if defined(__GNUC__) && !defined(__clang__)
-typedef int16_t tt512_i16x32 __attribute__((vector_size(64), __may_alias__));
-typedef int16_t tt512_i16x32_u __attribute__((vector_size(64), aligned(1), __may_alias__));
-#define TT512_16_VPM_VEC         tt512_i16x32
-#define TT512_16_VPM_LOAD(p)     (*(const tt512_i16x32_u *)(const void *)(p))
-#define TT512_16_VPM_STORE(p, v) (*(tt512_i16x32_u *)(void *)(p) = (v))
-#define TT512_16_VPM_MM(a, b) do { \
-    tt512_i16x32 tt_lo = (tt512_i16x32)_mm512_min_epi16((__m512i)(a), (__m512i)(b)); \
-    (b) = (tt512_i16x32)_mm512_max_epi16((__m512i)(a), (__m512i)(b)); \
-    (a) = tt_lo; \
-} while (0)
-#else
-#define TT512_16_VPM_VEC         __m512i
-#define TT512_16_VPM_LOAD        LOAD512
-#define TT512_16_VPM_STORE       STORE512
-#define TT512_16_VPM_MM          MINMAX16_512
-#endif
-
 #define VPM_PFX               tt512_16
 #define VPM_TY                int16_t
-#define VPM_VEC               TT512_16_VPM_VEC
-#define VPM_LOAD              TT512_16_VPM_LOAD
-#define VPM_STORE             TT512_16_VPM_STORE
-#define VPM_MM                TT512_16_VPM_MM
+#define VPM_VEC               __m512i
+#define VPM_LOAD              LOAD512
+#define VPM_STORE             STORE512
+#define VPM_MM                MINMAX16_512
 #define VPM_REV(v)            (v)
 #define VPM_LANES             32
 #define VPM_REGS_32           1
 #define VPM_ENABLE_BLOCKED_F4 1
 #define VPM_NO_REVERSE        1
 #include "ttsort_vpm.inc"
-#undef TT512_16_VPM_VEC
-#undef TT512_16_VPM_LOAD
-#undef TT512_16_VPM_STORE
-#undef TT512_16_VPM_MM
 
 static inline __m512i tt512_16_rev4(__m512i v) {
     return _mm512_shufflelo_epi16(_mm512_shufflehi_epi16(v, 0x1B), 0x1B);
@@ -2912,116 +2794,12 @@ static int tt512_16_vpm_sort_pow2(int16_t *x, long long n, int down) {
 #endif
     return 0;
 }
-
-#if TTSORT_MAX_STACK_BYTES >= 4096
-static inline void tt512_16_vclean_3x8(int16_t *x) {
-    for (int i = 0; i < 256; i += 32) {
-        __m512i a = LOAD512(x + i), b = LOAD512(x + 256 + i), c = LOAD512(x + 512 + i);
-        MINMAX16_512(a, b); MINMAX16_512(b, c); MINMAX16_512(a, b);
-        STORE512(x + i, a); STORE512(x + 256 + i, b); STORE512(x + 512 + i, c);
-    }
-    tt512_16_vmerge_8(x);
-    tt512_16_vmerge_8(x + 256);
-    tt512_16_vmerge_8(x + 512);
-}
-
-TTSORT_NOINLINE static void tt512_16_vpm_sort_24(int16_t *x, long long n) {
-    TTSORT_ALIGN64 int16_t buf[768];
-    TTSORT_ALIGN64 int16_t tmp[768];
-    long long i = 0;
-    for (; i + 32 <= n; i += 32) STORE512(buf + i, LOAD512(x + i));
-    for (; i < n; i++) buf[i] = x[i];
-    for (; i < 768; i++) buf[i] = INT16_MAX;
-    /* Vertical sort of M = 24: vs16 (reversed descending) + vs8 (ascending) + bitonic merge(16,8). */
-    tt512_16_vs16(buf);
-    for (int k = 0; k < 8; k++) {
-        __m512i a = LOAD512(buf + 32*k), b = LOAD512(buf + 32*(15 - k));
-        STORE512(buf + 32*k, b); STORE512(buf + 32*(15 - k), a);
-    }
-    tt512_16_vs8(buf + 512);
-    for (int k = 0; k < 256; k += 32) {
-        __m512i a = LOAD512(buf + k), b = LOAD512(buf + 512 + k);
-        MINMAX16_512(a, b);
-        STORE512(buf + k, a); STORE512(buf + 512 + k, b);
-    }
-    tt512_16_vmerge_16(buf);
-    tt512_16_vmerge_8(buf + 512);
-    for (int k = 0; k < 12; k++) {
-        __m512i vk = LOAD512(buf + 32*k), vm = LOAD512(buf + 32*(23 - k));
-        tt512_16_lane_r1(&vk, &vm);
-        STORE512(buf + 32*k, vk); STORE512(buf + 32*(23 - k), vm);
-    }
-    tt512_16_vclean_3x8(buf);
-    for (int k = 0; k < 12; k++) {
-        __m512i vk = LOAD512(buf + 32*k), vm = LOAD512(buf + 32*(23 - k));
-        tt512_16_lane_r2(&vk, &vm);
-        STORE512(buf + 32*k, vk); STORE512(buf + 32*(23 - k), vm);
-    }
-    tt512_16_vclean_3x8(buf);
-    for (int k = 0; k < 12; k++) {
-        __m512i vk = LOAD512(buf + 32*k), vm = LOAD512(buf + 32*(23 - k));
-        tt512_16_lane_r4(&vk, &vm);
-        STORE512(buf + 32*k, vk); STORE512(buf + 32*(23 - k), vm);
-    }
-    tt512_16_vclean_3x8(buf);
-    for (int k = 0; k < 12; k++) {
-        __m512i vk = LOAD512(buf + 32*k), vm = LOAD512(buf + 32*(23 - k));
-        tt512_16_lane_r8(&vk, &vm);
-        STORE512(buf + 32*k, vk); STORE512(buf + 32*(23 - k), vm);
-    }
-    tt512_16_vclean_3x8(buf);
-    for (int k = 0; k < 12; k++) {
-        __m512i vk = LOAD512(buf + 32*k), vm = LOAD512(buf + 32*(23 - k));
-        tt512_16_lane_r16(&vk, &vm);
-        STORE512(tmp + 32*k, vk); STORE512(tmp + 32*(23 - k), vm);
-    }
-    for (int j = 0; j < 256; j += 32) {
-        __m512i a = LOAD512(tmp + j), b = LOAD512(tmp + 256 + j), c = LOAD512(tmp + 512 + j);
-        MINMAX16_512(a, b); MINMAX16_512(b, c); MINMAX16_512(a, b);
-        STORE512(tmp + j, a); STORE512(tmp + 256 + j, b); STORE512(tmp + 512 + j, c);
-    }
-    tt512_16_vmerge8_transpose_out(tmp,       buf, 24, 0,  0);
-    tt512_16_vmerge8_transpose_out(tmp + 256, buf, 24, 8,  0);
-    tt512_16_vmerge8_transpose_out(tmp + 512, buf, 24, 16, 0);
-    for (i = 0; i + 32 <= n; i += 32) STORE512(x + i, LOAD512(buf + i));
-    for (; i < n; i++) x[i] = buf[i];
-    ttsort_secure_zero(buf, sizeof buf);
-    ttsort_secure_zero(tmp, sizeof tmp);
-}
-
-TTSORT_NOINLINE static void tt512_16_vpm_sort_pad(int16_t *x, long long n, long long cap) {
-#if TTSORT_MAX_STACK_BYTES >= 8192
-    TTSORT_ALIGN64 int16_t buf[1024];
-#else
-    TTSORT_ALIGN64 int16_t buf[512];
-#endif
-    long long i = 0;
-    for (; i + 32 <= n; i += 32) STORE512(buf + i, LOAD512(x + i));
-    for (; i < n; i++) buf[i] = x[i];
-    for (; i < cap; i++) buf[i] = INT16_MAX;
-    tt512_16_vpm_leaf_small(buf, cap, 0);
-    for (i = 0; i + 32 <= n; i += 32) STORE512(x + i, LOAD512(buf + i));
-    for (; i < n; i++) x[i] = buf[i];
-    ttsort_secure_zero(buf, (size_t)cap * sizeof *buf);
-}
-static int tt512_16_vpm_sort_any(int16_t *x, long long n) {
-    if (n >= 577 && n <= 768) { tt512_16_vpm_sort_24(x, n); return 1; }
-    if (n >= 385 && n < 512)  { tt512_16_vpm_sort_pad(x, n, 512); return 1; }
-#if TTSORT_MAX_STACK_BYTES >= 8192
-    if (n >= 769 && n < 1024) { tt512_16_vpm_sort_pad(x, n, 1024); return 1; }
-#endif
-    return 0;
-}
-#endif
 #endif /* !TTSORT_NO_MALLOC || TTSORT_MAX_STACK_BYTES >= 4096 */
 
-#define S16_PFX                avx512
-#define S16_BACKEND            3
+#define S16_PFX     avx512
+#define S16_BACKEND 3
 #if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
 #define S16_VPM_SORT_POW2_HOOK tt512_16_vpm_sort_pow2
-#endif
-#if TTSORT_MAX_STACK_BYTES >= 4096
-#define S16_VPM_SORT_ANY_HOOK  tt512_16_vpm_sort_any
 #endif
 #include "ttsort_16.inc"
 #undef MINMAX16_512
