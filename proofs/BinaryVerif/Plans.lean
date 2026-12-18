@@ -27,7 +27,7 @@ def plan_i64_128  : Plan := .vtSort 2 5 (.vpm4d4 2 1 true) false
 /-! ### AVX-512 plans -/
 
 def plan_avx512_i64_8    : Plan := .vtSort 3 0 .sort1 false
-def plan_avx512_i64_16   : Plan := .vtSort 3 1 .sort2 false
+def plan_avx512_i64_16   : Plan := .vtSort 1 3 .sort8 false
 def plan_avx512_i64_32   : Plan := .vtSort 3 2 .sort4 false
 def plan_avx512_i64_64   : Plan := .vtSort 3 3 .sort8 false
 def plan_avx512_i64_128  : Plan := .vtSort 3 4 .vs16_32 false

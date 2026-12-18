@@ -14,7 +14,7 @@ All algorithmic proofs live in standalone Lean 4 with no external dependencies. 
 | Backend | Targets checked against Lean 4 and Z3 |
 | --- | --- |
 | ttsort_sse42.o | int32 at 256, 512, 1024; int64 at 64, 128; uint32 and float32 at 256; uint64 and float64 at 64; topk int32 and int64 at N=64, k=8 |
-| ttsort_avx2.o | int32 at 16, 64, 761, 1024; int64 at 16, 64, 128; uint32, float32, uint64, float64 at 64; int16 and uint16 at 16, 32; topk int32 at N=64 and int64 at N=128, k=8 |
+| ttsort_avx2.o | int32 at 16, 64, 761, 768, 1024; int64 at 16, 64, 128; uint32 at 64, 768; float32, uint64, float64 at 64; int16 and uint16 at 16, 32; topk int32 at N=64 and int64 at N=128, k=8 |
 | ttsort_avx512.o | int32 at 64..1024 and 761; int64 at 8..512; uint32 and float32 at 256; uint64 at 64 and 128; float64 at 64; int16 and uint16 at 32; topk int32 and int64 at N=64, k=8 |
 | ttsort_neon.o | int32 at 256, 512, 1024; int64 at 64, 128; uint32 and float32 at 256; uint64 and float64 at 64; int16 and uint16 at 16, 32; topk int32 and int64 at N=64, k=8 |
 | ttsort_portable.o | int16, uint16, int32, uint32, float32, int64, uint64, float64 at 16; topk int32 and int64 at N=32, k=8 |

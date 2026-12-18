@@ -668,6 +668,12 @@ def _match_float_flip_mask(node, bits: int):
                 return _match_sign_mask(z.args[1], 32)
     if node.op == "LShR" and len(node.args) == 2 and node.args[1].op == "BVV" and node.args[1].args[0] == 1:
         return _match_sign_mask(node.args[0], bits)
+    if (
+        node.op == "Concat" and len(node.args) == 2
+        and node.args[0].op == "BVV" and node.args[0].args[0] == 0 and node.args[0].size() == 1
+        and node.args[1].op == "Extract" and node.args[1].args[0] == bits - 1 and node.args[1].args[1] == 1
+    ):
+        return _match_sign_mask(node.args[1].args[2], bits)
     return None
 
 
@@ -1116,12 +1122,101 @@ def unroll_and_extract(
             inner = inner.args[0]
         if inner.op == "If":
             cond, t, f = inner.args
+            want_op = "UGT" if domain == "uint_native" else "SGT"
             if (
-                cond.op == "SGT" and t.op == "BVV" and f.op == "BVV"
+                cond.op == want_op and t.op == "BVV" and f.op == "BVV"
                 and t.args[0] == (1 << bits) - 1 and f.args[0] == 0
             ):
                 return cond.args[0], cond.args[1], neg
         return None
+
+    concat_cache: dict[tuple[int, int], object] = {}
+
+    def unsplit_concat(c_hi, c_lo):
+        key = (id(c_hi), id(c_lo))
+        if key in concat_cache:
+            return concat_cache[key]
+        lo_sz = c_lo.size()
+        res = None
+        if (
+            c_hi.op == "Extract" and c_lo.op == "Extract"
+            and c_hi.args[1] == c_lo.args[0] + 1
+            and id(c_hi.args[2]) == id(c_lo.args[2])
+        ):
+            if c_hi.args[0] == c_hi.args[2].size() - 1 and c_lo.args[1] == 0 and c_hi.args[2].size() == bits:
+                res = c_hi.args[2]
+            else:
+                res = claripy.Extract(c_hi.args[0], c_lo.args[1], c_hi.args[2])
+        elif (
+            c_lo.op == "Extract" and c_lo.args[1] == 1
+            and c_hi.op in ("Concat", "ZeroExt")
+        ):
+            hi_ex = None
+            if (
+                c_hi.op == "Concat" and len(c_hi.args) == 2
+                and c_hi.args[0].op == "BVV" and c_hi.args[0].args[0] == 0 and c_hi.args[0].size() == 1
+                and c_hi.args[1].op == "Extract"
+            ):
+                hi_ex = c_hi.args[1]
+            elif c_hi.op == "ZeroExt" and c_hi.args[0] == 1 and c_hi.args[1].op == "Extract":
+                hi_ex = c_hi.args[1]
+            if (
+                hi_ex is not None
+                and hi_ex.args[0] == c_lo.args[2].size() - 1
+                and hi_ex.args[1] == c_lo.args[0] + 1
+                and id(hi_ex.args[2]) == id(c_lo.args[2])
+            ):
+                res = claripy.LShR(c_lo.args[2], 1)
+        elif c_hi.op == "BVV" and c_lo.op == "BVV":
+            res = claripy.BVV((c_hi.args[0] << lo_sz) | c_lo.args[0], c_hi.size() + lo_sz)
+        elif c_hi.op == "__invert__" and c_lo.op == "__invert__":
+            inner = unsplit_concat(c_hi.args[0], c_lo.args[0])
+            if inner is not None:
+                res = ~inner
+        elif c_hi.op == "If" and c_lo.op == "If" and id(c_hi.args[0]) == id(c_lo.args[0]):
+            ut = unsplit_concat(c_hi.args[1], c_lo.args[1])
+            uf = unsplit_concat(c_hi.args[2], c_lo.args[2])
+            if ut is not None and uf is not None:
+                res = claripy.If(c_hi.args[0], ut, uf)
+        elif c_hi.op == c_lo.op and c_hi.op in ("__xor__", "__or__", "__and__") and len(c_hi.args) == len(c_lo.args):
+            # Try positional pairing first, then greedy matching for reordered commutative args.
+            paired = [unsplit_concat(ha, la) for ha, la in zip(c_hi.args, c_lo.args)]
+            if all(p is not None for p in paired):
+                res = claripy.BV(c_hi.op, tuple(paired))
+            else:
+                used = [False] * len(c_lo.args)
+                matched = []
+                for ha in c_hi.args:
+                    got = None
+                    for j, la in enumerate(c_lo.args):
+                        if not used[j]:
+                            u = unsplit_concat(ha, la)
+                            if u is not None:
+                                used[j] = True
+                                got = u
+                                break
+                    if got is None:
+                        matched = None
+                        break
+                    matched.append(got)
+                if matched is not None:
+                    res = claripy.BV(c_hi.op, tuple(matched))
+        if res is None and c_hi.op == "__xor__":
+            # Handle sign-bit / upper-half XOR constants: Concat(hi ^ C, lo) == Concat(hi, lo) ^ (C << lo_sz).
+            const_xor = 0
+            rem_hi = []
+            for ha in c_hi.args:
+                if ha.op == "BVV":
+                    const_xor ^= ha.args[0]
+                else:
+                    rem_hi.append(ha)
+            if const_xor != 0 and rem_hi:
+                hi_clean = rem_hi[0] if len(rem_hi) == 1 else claripy.BV("__xor__", tuple(rem_hi))
+                base_u = unsplit_concat(hi_clean, c_lo)
+                if base_u is not None and base_u.size() == c_hi.size() + lo_sz:
+                    res = claripy.BV("__xor__", (base_u, claripy.BVV(const_xor << lo_sz, base_u.size())))
+        concat_cache[key] = res
+        return res
 
     def peel(node):
         while True:
@@ -1189,15 +1284,35 @@ def unroll_and_extract(
                 ):
                     node = inner.args[0].args[1]
                     continue
+            if node.op == "Concat" and len(node.args) > 2 and node.size() == bits:
+                parts = list(node.args)
+                changed = False
+                while len(parts) > 1:
+                    nxt = []
+                    i = 0
+                    step_ok = False
+                    while i < len(parts):
+                        if i + 1 < len(parts):
+                            u = unsplit_concat(parts[i], parts[i + 1])
+                            if u is not None:
+                                nxt.append(u)
+                                i += 2
+                                step_ok = True
+                                continue
+                        nxt.append(parts[i])
+                        i += 1
+                    if not step_ok:
+                        break
+                    parts = nxt
+                    changed = True
+                if changed and len(parts) == 1:
+                    node = parts[0]
+                    continue
             if node.op == "Concat" and len(node.args) == 2 and node.size() == bits:
                 c_hi, c_lo = node.args
-                if (
-                    c_hi.op == "Extract" and c_lo.op == "Extract"
-                    and c_hi.args[0] == bits - 1 and c_lo.args[1] == 0
-                    and c_hi.args[1] == c_lo.args[0] + 1
-                    and id(c_hi.args[2]) == id(c_lo.args[2]) and c_hi.args[2].size() == bits
-                ):
-                    node = c_hi.args[2]
+                uns = unsplit_concat(c_hi, c_lo)
+                if uns is not None:
+                    node = uns
                     continue
                 if c_lo.op == "Extract" and c_lo.args[1] == 0 and c_hi.op == "__xor__" and len(c_hi.args) == 2:
                     lo_sz, src_v = c_lo.size(), c_lo.args[2]
@@ -1216,25 +1331,83 @@ def unroll_and_extract(
             return node
 
     sign_bvv = claripy.BVV(sign_val, bits)
+    strip_sign_cache: dict[int, object] = {}
+
+    def strip_sign_xor(n):
+        nid = id(n)
+        if nid in strip_sign_cache:
+            return strip_sign_cache[nid]
+        pn = peel(n)
+        if pn.op == "__xor__":
+            flat = xor_flat(pn)
+            rem = []
+            dropped = False
+            for a in flat:
+                if not dropped and a.op == "BVV" and a.args[0] == sign_val:
+                    dropped = True
+                    continue
+                rem.append(a)
+            if dropped and rem:
+                res = rem[0] if len(rem) == 1 else claripy.BV("__xor__", tuple(rem))
+                strip_sign_cache[nid] = res
+                return res
+        if pn.op == "If":
+            c, t, f = pn.args
+            res = claripy.If(c, strip_sign_xor(t), strip_sign_xor(f))
+            strip_sign_cache[nid] = res
+            return res
+        res = claripy.BV("__xor__", (pn, sign_bvv))
+        strip_sign_cache[nid] = res
+        return res
+
+    same_cache: dict[tuple[int, int], bool] = {}
+
+    def _same(u, v) -> bool:
+        if id(u) == id(v):
+            return True
+        key = (id(u), id(v))
+        if key in same_cache:
+            return same_cache[key]
+        res = False
+        if u.op == v.op == "__xor__" and len(u.args) == 2 and len(v.args) == 2:
+            res = xor_bag(u) == xor_bag(v)
+        elif (
+            u.op == v.op
+            and len(u.args) == len(v.args)
+            and u.op in ("If", "SLT", "SLE", "SGT", "SGE", "ULT", "ULE", "UGT", "UGE")
+        ):
+            res = all(
+                _same(peel(a), peel(b)) if hasattr(a, "op") and hasattr(b, "op") else a == b
+                for a, b in zip(u.args, v.args)
+            )
+        same_cache[key] = res
+        return res
+
     outs = []
     for idx, o in enumerate(raw_outs):
         o = peel(o)
         if domain == "uint_xor":
-            if o.op == "__xor__" and len(o.args) == 2:
-                a0, a1 = o.args
-                if a0.op == "BVV" and a0.args[0] == sign_val:
-                    outs.append(a1)
-                    continue
-                if a1.op == "BVV" and a1.args[0] == sign_val:
-                    outs.append(a0)
-                    continue
-            outs.append(claripy.BV("__xor__", (o, sign_bvv)))
+            outs.append(strip_sign_xor(o))
         elif domain == "float":
             if o.op != "__xor__":
                 raise AssertionError(f"{sym_name} N={n}: float output[{idx}] missing post-flip XOR")
             o_bag = xor_bag(o)
             found = next(
-                (inner for arg in o.args if (inner := _match_float_flip_mask(arg, bits)) is not None and xor_bag(inner) == (o_bag ^ {xor_key(arg)})),
+                (
+                    inner
+                    for arg in o.args
+                    if (inner := _match_float_flip_mask(arg, bits)) is not None
+                    and (
+                        xor_bag(inner) == (o_bag ^ {xor_key(arg)})
+                        or (
+                            len(o.args) == 2
+                            and _same(
+                                peel(inner),
+                                peel(o.args[1] if id(arg) == id(o.args[0]) else o.args[0]),
+                            )
+                        )
+                    )
+                ),
                 None,
             )
             if found is None:
@@ -1289,17 +1462,12 @@ def unroll_and_extract(
                 if ca.op == "SignExt" and cb.op == "SignExt" and ca.args[0] == cb.args[0]:
                     ca, cb = peel(ca.args[1]), peel(cb.args[1])
                 is_lt = cond.op in lt_ops
-                def _same(u, v) -> bool:
-                    return id(u) == id(v) or (
-                        u.op == v.op == "__xor__" and len(u.args) == 2 and len(v.args) == 2
-                        and xor_bag(u) == xor_bag(v)
-                    )
                 if _same(ca, t) and _same(cb, f):
                     return ("min" if is_lt else "max", ca, cb)
                 if _same(ca, f) and _same(cb, t):
                     return ("max" if is_lt else "min", ca, cb)
 
-        if node.op == "__xor__" and domain != "uint_native":
+        if node.op == "__xor__":
             full_bag = xor_bag(node)
             args_flat = xor_flat(node)
             cands = []
@@ -1348,7 +1516,7 @@ def unroll_and_extract(
                                 return (out_t if t_bag == side_bag else out_f, peer_node, bound)
 
             # Bitwise NOT encoded as `x ^ all_ones` (e.g., SSE4.2 V128_NOT32 in descending sub-networks).
-            if ("BVV", all_ones) in full_bag:
+            if domain != "uint_native" and ("BVV", all_ones) in full_bag:
                 rem_terms = []
                 dropped = False
                 for a in args_flat:
@@ -1360,7 +1528,7 @@ def unroll_and_extract(
                     inner_n = rem_terms[0] if len(rem_terms) == 1 else claripy.BV("__xor__", tuple(rem_terms))
                     return ("not", inner_n)
 
-        if node.op == "__or__" and len(node.args) == 2 and domain != "uint_native":
+        if node.op == "__or__" and len(node.args) == 2:
             a0, a1 = node.args
             if a0.op == "__and__" and a1.op == "__and__" and len(a0.args) == 2 and len(a1.args) == 2:
                 for p0, m0 in (a0.args, (a0.args[1], a0.args[0])):
@@ -1884,6 +2052,8 @@ def _build_work(arch_mode: str, args) -> tuple[dict[str, tuple[angr.Project, set
             work.extend([
                 ("sort", ("avx2", "ttsort_avx2_int32_1024", "ttsort_avx2_int32", 1024, 4)),
                 ("sort", ("avx2", "ttsort_avx2_int32_761", "ttsort_avx2_int32", 761, 4)),
+                ("sort", ("avx2", "ttsort_avx2_int32_768", "ttsort_avx2_int32", 768, 4)),
+                ("sort", ("avx2", "ttsort_avx2_int32_768", "ttsort_avx2_uint32", 768, 4, "uint_native")),
             ])
         work.extend([
             ("topk", ("avx2", "ttsort_avx2_int32_topk", 1024, 4, 8)),
@@ -1895,11 +2065,11 @@ def _build_work(arch_mode: str, args) -> tuple[dict[str, tuple[angr.Project, set
             ("sort", ("avx2", "ttsort_avx2_int32_64", "ttsort_avx2_int32", 64, 4)),
             ("sort", ("avx2", "ttsort_avx2_int64_16", "ttsort_avx2_int64", 16, 8)),
             ("sort", ("avx2", "ttsort_avx2_int32_16", "ttsort_avx2_int32", 16, 4)),
-            ("sort", ("avx2", "ttsort_avx2_int32_64", "ttsort_avx2_uint32", 64, 4, "uint_xor")),
+            ("sort", ("avx2", "ttsort_avx2_int32_64", "ttsort_avx2_uint32", 64, 4, "uint_native")),
             ("sort", ("avx2", "ttsort_avx2_int32_64", "ttsort_avx2_float32", 64, 4, "float")),
             ("sort", ("avx2", "ttsort_avx2_int64_64", "ttsort_avx2_uint64", 64, 8, "uint_xor")),
             ("sort", ("avx2", "ttsort_avx2_int64_64", "ttsort_avx2_float64", 64, 8, "float")),
-            ("sort", ("avx2", "ttsort_avx2_int32_16", "ttsort_avx2_uint32_down", 16, 4, "uint_xor", True)),
+            ("sort", ("avx2", "ttsort_avx2_int32_16", "ttsort_avx2_uint32_down", 16, 4, "uint_native", True)),
             ("sort", ("avx2", "ttsort_avx2_int32_16", "ttsort_avx2_float32_down", 16, 4, "float", True)),
             ("sort", ("avx2", "ttsort_avx2_int64_16", "ttsort_avx2_float64_down", 16, 8, "float", True)),
             ("sort_z3", ("avx2", "ttsort_bitonic_16", "ttsort_avx2_int16", 16, 2, "sint", False)),
@@ -1928,12 +2098,12 @@ def _build_work(arch_mode: str, args) -> tuple[dict[str, tuple[angr.Project, set
             ("topk", ("avx512", "ttsort_avx512_int64_topk", 256, 8, 8)),
             ("topk_z3", ("avx512", "ttsort_avx512_int32_64", "ttsort_avx512_int32_topk", 64, 4, 8)),
             ("topk_z3", ("avx512", "ttsort_avx512_int64_64", "ttsort_avx512_int64_topk", 64, 8, 8)),
-            ("sort", ("avx512", "ttsort_avx512_int32_256", "ttsort_avx512_uint32", 256, 4, "uint_xor")),
+            ("sort", ("avx512", "ttsort_avx512_int32_256", "ttsort_avx512_uint32", 256, 4, "uint_native")),
             ("sort", ("avx512", "ttsort_avx512_int32_256", "ttsort_avx512_float32", 256, 4, "float")),
-            ("sort", ("avx512", "ttsort_avx512_int64_64", "ttsort_avx512_uint64", 64, 8, "uint_xor")),
+            ("sort", ("avx512", "ttsort_avx512_int64_64", "ttsort_avx512_uint64", 64, 8, "uint_native")),
             ("sort", ("avx512", "ttsort_avx512_int64_128", "ttsort_avx512_uint64", 128, 8, "uint_native")),
             ("sort", ("avx512", "ttsort_avx512_int64_64", "ttsort_avx512_float64", 64, 8, "float")),
-            ("sort", ("avx512", "ttsort_avx512_int32_256", "ttsort_avx512_uint32_down", 256, 4, "uint_xor", True)),
+            ("sort", ("avx512", "ttsort_avx512_int32_256", "ttsort_avx512_uint32_down", 256, 4, "uint_native", True)),
             ("sort", ("avx512", "ttsort_avx512_int32_256", "ttsort_avx512_float32_down", 256, 4, "float", True)),
             ("sort", ("avx512", "ttsort_avx512_int64_64", "ttsort_avx512_float64_down", 64, 8, "float", True)),
             ("sort_z3", ("avx512", "ttsort_bitonic_32", "ttsort_avx512_int16", 32, 2, "sint", False)),
