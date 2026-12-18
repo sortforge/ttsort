@@ -531,32 +531,32 @@ def render_backends_svg(data, dark=False):
                     return b / v
         return None
 
-    # Gather cross-ISA highlight rows (761 and 4096, int32 & int64)
+    # Gather cross-ISA highlight rows (1024 and 4096, int32 & int64)
     avx512_lbl = "x86_64-xeon-avx512" if "x86_64-xeon-avx512" in data else "x86_64-avx512"
     cand = [
-        ("AVX-512 vs djbsort (int64)", sc_ratio(avx512_lbl, "int64", 761, "ttsortavx512", "2026avx2"),
+        ("AVX-512 vs djbsort (int64)", sc_ratio(avx512_lbl, "int64", 1024, "ttsortavx512", "2026avx2"),
          sc_ratio(avx512_lbl, "int64", 4096, "ttsortavx512", "2026avx2"), "top"),
-        ("AVX2 vs djbsort (int64)", sc_ratio("x86_64-alderlake-avx2", "int64", 761, "ttsortavx2", "2026avx2"),
+        ("AVX2 vs djbsort (int64)", sc_ratio("x86_64-alderlake-avx2", "int64", 1024, "ttsortavx2", "2026avx2"),
          sc_ratio("x86_64-alderlake-avx2", "int64", 4096, "ttsortavx2", "2026avx2"), "mid"),
-        ("SSE4.2 vs djb sse42 (int32)", sc_ratio("x86_64-alderlake-avx2", "int32", 761, "ttsortsse42", "sse42"),
+        ("SSE4.2 vs djb sse42 (int32)", sc_ratio("x86_64-alderlake-avx2", "int32", 1024, "ttsortsse42", "sse42"),
          sc_ratio("x86_64-alderlake-avx2", "int32", 4096, "ttsortsse42", "sse42"), "low"),
-        ("SSE4.2 vs djb sse42 (int64)", sc_ratio("x86_64-alderlake-avx2", "int64", 761, "ttsortsse42", "sse42"),
+        ("SSE4.2 vs djb sse42 (int64)", sc_ratio("x86_64-alderlake-avx2", "int64", 1024, "ttsortsse42", "sse42"),
          sc_ratio("x86_64-alderlake-avx2", "int64", 4096, "ttsortsse42", "sse42"), "low"),
-        ("ARM64 SVE vs djb (int32)", sc_ratio("arm64-linux", "int32", 761, "ttsortsve", "aarch64"),
+        ("ARM64 SVE vs djb (int32)", sc_ratio("arm64-linux", "int32", 1024, "ttsortsve", "aarch64"),
          sc_ratio("arm64-linux", "int32", 4096, "ttsortsve", "aarch64"), "green"),
-        ("ARM64 NEON vs djb (int32)", sc_ratio("arm64-macos", "int32", 761, "ttsortneon", "aarch64"),
+        ("ARM64 NEON vs djb (int32)", sc_ratio("arm64-macos", "int32", 1024, "ttsortneon", "aarch64"),
          sc_ratio("arm64-macos", "int32", 4096, "ttsortneon", "aarch64"), "green"),
     ]
     w_lbl = "x86_64-alderlake-wasm" if "x86_64-alderlake-wasm" in data else "x86_64-xeon-wasm"
     cand.append((
         "WASM128 vs JS sort (int32)",
-        wasm_ratio(w_lbl, "node-v8", "i32", 761, "js_typedarray"),
+        wasm_ratio(w_lbl, "node-v8", "i32", 1024, "js_typedarray"),
         wasm_ratio(w_lbl, "node-v8", "i32", 4096, "js_typedarray"),
         "purple",
     ))
     cand.append((
         "WASM128 vs scalar (int32)",
-        wasm_ratio(w_lbl, "node-v8", "i32", 761, "ttsort_scalar"),
+        wasm_ratio(w_lbl, "node-v8", "i32", 1024, "ttsort_scalar"),
         wasm_ratio(w_lbl, "node-v8", "i32", 4096, "ttsort_scalar"),
         "purple",
     ))
@@ -609,9 +609,9 @@ def render_backends_svg(data, dark=False):
 
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="{height}" viewBox="0 0 1080 {height}" fill="{pal["text"]}" role="img" aria-labelledby="title description" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" style="font-variant-numeric:tabular-nums">
   <title id="title">ttsort speedups across SIMD architectures</title>
-  <desc id="description">Speedup relative to each architecture baseline (dashed line = 1.00×) at 761 and 4,096 elements across x86-64 AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, and WebAssembly SIMD128.</desc>
+  <desc id="description">Speedup relative to each architecture baseline (dashed line = 1.00×) at 1,024 and 4,096 elements across x86-64 AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, and WebAssembly SIMD128.</desc>
   <text x="6" y="27" font-size="20" fill="{pal["muted"]}">ttsort Cross-ISA</text>
-  <text x="345" y="27" font-size="21" font-weight="600">761 elements (sntrup761)</text>
+  <text x="345" y="27" font-size="21" font-weight="600">1,024 elements</text>
   <text x="725" y="27" font-size="21" font-weight="600">4,096 elements</text>
   <path d="M6 45H1074" stroke="{pal["rule"]}" stroke-width="1.5"/>
 {chr(10).join(body)}
