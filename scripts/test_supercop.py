@@ -83,10 +83,12 @@ static int check_case(int n, int mode, uint64_t seed) {
         if (mode == 1) {
             v = (uint64_t)(n - i);
         } else if (mode == 2) {
-            static const uint64_t ext[6] = {
-                0ULL, 1ULL, 0x7FFFULL, 0x8000ULL, 0x7FFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL
+            static const uint64_t ext[11] = {
+                0ULL, 1ULL, 0x7FFFULL, 0x8000ULL, 0xFFFFULL,
+                0x7FFFFFFFULL, 0x80000000ULL, 0xFFFFFFFFULL,
+                0x7FFFFFFFFFFFFFFFULL, 0x8000000000000000ULL, 0xFFFFFFFFFFFFFFFFULL
             };
-            v = ext[(s >> 58) % 6];
+            v = ext[(s >> 56) % 11];
         } else if (mode == 3) {
             v = (s >> 60) & 3ULL;
         }
@@ -111,7 +113,7 @@ static int check_case(int n, int mode, uint64_t seed) {
 int main(void) {
     static const int ns[] = {
         0, 1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65,
-        127, 128, 129, 255, 256, 512, 761, 1024, 2048, 4096
+        127, 128, 129, 255, 256, 512, 761, 768, 1024, 1536, 2048, 3072, 4096
     };
     (void)cmp_i16; (void)cmp_i32; (void)cmp_u32; (void)cmp_i64; (void)cmp_u64;
     for (size_t k = 0; k < sizeof(ns) / sizeof(ns[0]); k++) {
@@ -153,6 +155,12 @@ def check_tree_metadata(base: pathlib.Path) -> list[str]:
             if (impl == "ttsortavx512" or (impl == "ttsortavx2" and prim in ("int32", "uint32"))):
                 if (d / "ttsort_avx2_i64.inc").exists():
                     errors.append(f"{prim}/{impl}: unexpected unused ttsort_avx2_i64.inc")
+            if impl in ("ttsortavx2", "ttsortavx512") and prim in ("int64", "uint64"):
+                if (d / "ttsort_avx2_32.inc").exists() or (d / "ttsort_avx512_32.inc").exists():
+                    errors.append(f"{prim}/{impl}: unexpected unused 32-bit .inc")
+            if impl == "ttsortavx512" and prim in ("int32", "uint32"):
+                if (d / "ttsort_avx512_64.inc").exists():
+                    errors.append(f"{prim}/{impl}: unexpected unused ttsort_avx512_64.inc")
             if prim == "int16" and impl == "ttsortavx2":
                 for req in ("ttsort_vpm.inc", "ttsort_avx2_i16.inc"):
                     if not (d / req).is_file():
