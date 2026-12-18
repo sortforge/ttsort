@@ -41,6 +41,8 @@ SC_DISPLAY = {
     "2026avx2": "2026avx2 (djb)",
     "avx2": "avx2 (djb)",
     "sse42": "sse42 (djb)",
+    "avx2useint32": "avx2useint32 (djb)",
+    "useint32": "useint32 (djb)",
     "avx2useint64": "avx2useint64 (djb)",
     "useint64": "useint64 (djb)",
     "aarch64": "aarch64 (djb)",
@@ -51,7 +53,7 @@ SC_DISPLAY = {
     "stdsort": "std::sort",
 }
 
-DJB_IMPLS = {"2026avx2", "avx2", "avx2useint64", "useint64", "aarch64", "neon"}
+DJB_IMPLS = {"2026avx2", "avx2", "sse42", "avx2useint32", "useint32", "avx2useint64", "useint64", "aarch64", "neon"}
 
 
 def load_results():
@@ -142,7 +144,7 @@ def render_supercop_section(data, labels):
         lines.append(f"### {title} ({unit})")
         lines.append("")
 
-        for prim in ("int16", "int32", "int64", "uint64"):
+        for prim in ("int16", "int32", "uint32", "int64", "uint64"):
             precs = sorted([r for r in recs if r["primitive"] == prim], key=lambda x: x["n"])
             if not precs:
                 continue
@@ -653,7 +655,7 @@ def main():
         "```bash",
         "make bench                               # local throughput (bench_ttsort.c)",
         "./bench/bench.sh <git-ref>               # single-process interleaved A/B vs a git ref",
-        "make bench-supercop                      # head-to-head vs eBACS / SUPERCOP 2026 (int16/32/64, uint64)",
+        "make bench-supercop                      # head-to-head vs eBACS / SUPERCOP 2026 (int16/32/64, uint32/64)",
         "make bench-srr                           # head-to-head vs sort-research-rs (i32/u64/f32 x 3 dists)",
         "make bench-primitives                    # interleaved oblivious primitives across native backends",
         "make bench-wasm                          # WebAssembly SIMD128 (Node/V8 + Wasmtime)",

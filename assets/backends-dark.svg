@@ -9,13 +9,13 @@
   <path d="M739.3 60v344" stroke="#6E7681" stroke-width="1.7" stroke-dasharray="4 4"/>
   <text x="6" y="83" font-size="20" font-weight="600">AVX-512 vs djbsort (int64)</text>
   <path d="M345 76h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 76h42.1" stroke="#FF633E" stroke-width="10"/>
-  <circle cx="387.1" cy="76" r="9" fill="#FF633E"/>
-  <text x="695" y="83" font-size="21" font-weight="600" text-anchor="end">2.94×</text>
+  <path d="M345 76h42.4" stroke="#FF633E" stroke-width="10"/>
+  <circle cx="387.4" cy="76" r="9" fill="#FF633E"/>
+  <text x="695" y="83" font-size="21" font-weight="600" text-anchor="end">2.97×</text>
   <path d="M725 76h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M725 76h42.5" stroke="#FF633E" stroke-width="10"/>
-  <circle cx="767.5" cy="76" r="9" fill="#FF633E"/>
-  <text x="1074" y="83" font-size="21" font-weight="600" text-anchor="end">2.97×</text>
+  <path d="M725 76h44.0" stroke="#FF633E" stroke-width="10"/>
+  <circle cx="769.0" cy="76" r="9" fill="#FF633E"/>
+  <text x="1074" y="83" font-size="21" font-weight="600" text-anchor="end">3.07×</text>
   <text x="6" y="127" font-size="20" font-weight="600">AVX2 vs djbsort (int64)</text>
   <path d="M345 120h240" stroke="#2B3139" stroke-width="2"/>
   <path d="M345 120h28.9" stroke="#FFDB55" stroke-width="10"/>
@@ -45,22 +45,22 @@
   <text x="1074" y="215" font-size="21" font-weight="600" text-anchor="end">1.60×</text>
   <text x="6" y="259" font-size="20" font-weight="600">ARM64 SVE vs djb (int32)</text>
   <path d="M345 252h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 252h89.6" stroke="#3FB950" stroke-width="10"/>
-  <circle cx="434.6" cy="252" r="9" fill="#3FB950"/>
-  <text x="695" y="259" font-size="21" font-weight="600" text-anchor="end">6.26×</text>
+  <path d="M345 252h94.0" stroke="#3FB950" stroke-width="10"/>
+  <circle cx="439.0" cy="252" r="9" fill="#3FB950"/>
+  <text x="695" y="259" font-size="21" font-weight="600" text-anchor="end">6.57×</text>
   <path d="M725 252h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M725 252h86.5" stroke="#3FB950" stroke-width="10"/>
-  <circle cx="811.5" cy="252" r="9" fill="#3FB950"/>
-  <text x="1074" y="259" font-size="21" font-weight="600" text-anchor="end">6.05×</text>
+  <path d="M725 252h86.2" stroke="#3FB950" stroke-width="10"/>
+  <circle cx="811.2" cy="252" r="9" fill="#3FB950"/>
+  <text x="1074" y="259" font-size="21" font-weight="600" text-anchor="end">6.02×</text>
   <text x="6" y="303" font-size="20" font-weight="600">ARM64 NEON vs djb (int32)</text>
   <path d="M345 296h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 296h146.4" stroke="#3FB950" stroke-width="10"/>
-  <circle cx="491.4" cy="296" r="9" fill="#3FB950"/>
-  <text x="695" y="303" font-size="21" font-weight="600" text-anchor="end">10.23×</text>
+  <path d="M345 296h142.7" stroke="#3FB950" stroke-width="10"/>
+  <circle cx="487.7" cy="296" r="9" fill="#3FB950"/>
+  <text x="695" y="303" font-size="21" font-weight="600" text-anchor="end">9.97×</text>
   <path d="M725 296h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M725 296h135.0" stroke="#3FB950" stroke-width="10"/>
-  <circle cx="860.0" cy="296" r="9" fill="#3FB950"/>
-  <text x="1074" y="303" font-size="21" font-weight="600" text-anchor="end">9.44×</text>
+  <path d="M725 296h133.6" stroke="#3FB950" stroke-width="10"/>
+  <circle cx="858.6" cy="296" r="9" fill="#3FB950"/>
+  <text x="1074" y="303" font-size="21" font-weight="600" text-anchor="end">9.34×</text>
   <text x="6" y="347" font-size="20" font-weight="600">WASM128 vs JS sort (int32)</text>
   <path d="M345 340h240" stroke="#2B3139" stroke-width="2"/>
   <path d="M345 340h18.7" stroke="#BC8CFF" stroke-width="10"/>
