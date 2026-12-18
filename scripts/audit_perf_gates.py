@@ -63,6 +63,44 @@ STRICT_ZERO_VEC_SPILL_SUFFIXES = (
     "_V_64",
 )
 
+# AArch64 Q/V-register stack-spill matchers (excludes d8..d15 AAPCS64 callee-saved saves).
+A64_STACK_MEM_RE = re.compile(r"\[(?:sp|x29)\b")
+A64_MEM_OP_RE = re.compile(r"\b(?:str|ldr|stp|ldp|stur|ldur|st[1234]|ld[1234])\b")
+A64_QREG_RE = re.compile(r"\b[qv]\d+\b")
+
+A64_STRICT_ZERO_Q_SPILL_SUFFIXES = STRICT_ZERO_VEC_SPILL_SUFFIXES + (
+    "_V_128",
+    "_sort_96",
+    "_sort_128",
+    "_sort_192",
+    "_sort_256",
+    "_vmerge16_transpose_out",
+    "_r1_3st8",
+    "_r2_3st8",
+    "_r4_3st8",
+    "_r2_4st16",
+    "_r4_4st16",
+    "_r1_st6",
+    "_r2_st6",
+    "_r4_st6",
+    "_r1_st12",
+    "_r2_st12",
+    "_r4_st12",
+)
+
+A64_STRICT_ZERO_Q_SPILL_NAMES = frozenset({
+    "ttn32_r1_4st16",
+    "ttn32_u_r1_4st16",
+    "ttn64_r1_4st16",
+    "ttn64_u_r1_4st16",
+})
+
+A64_Q_SPILL_CEILING_RULES: list[tuple[re.Pattern[str], int, str]] = [
+    (re.compile(r"^ttn16_r1_4st16$"), 8, "NEON int16 r1_4st16 16-reg 4-stage pass"),
+    (re.compile(r"^ttn16_V_256$"), 4, "NEON int16 fused V_256"),
+    (re.compile(r"^ttn32(?:_u)?_sort_64$"), 2, "NEON 32-bit 16-reg sort_64"),
+]
+
 # 2-address SSE4.2 prefixes where a few movdqa stack reloads are expected on 16-reg ISAs.
 RELAXED_VEC_PREFIXES = ("tts32_", "tts64_")
 
@@ -80,6 +118,15 @@ REQUIRED_KERNEL_SUBSTRINGS: dict[str, tuple[str, ...]] = {
     "ttsort_avx2.o": ("_vf4_4_reg", "tt64_r1_3st8", "tt64a_r1_3st8", "_select32_4b", "_cmp_pow2_small_bytes"),
     "ttsort_avx512.o": ("_vf4_4_reg", "_vf4_4_blk", "_select32_4b", "_cmp_pow2_small_bytes"),
     "ttsort_sse42.o": ("_select32_4b", "_cmp_pow2_small_bytes"),
+    "ttsort_neon.o": (
+        "_vf4_4_reg",
+        "_r1_4st16",
+        "_r1_st12",
+        "_V_128",
+        "_V_256",
+        "_vmerge16_transpose_out",
+        "_cmp_pow2_small_bytes",
+    ),
 }
 
 
@@ -123,6 +170,37 @@ def audit_disasm(label: str, disasm: str) -> tuple[bool, list[str], int]:
     funcs = parse_functions(disasm)
     errs: list[str] = []
     checked = 0
+
+    if arch == "aarch64":
+        base_obj = os.path.basename(label)
+        for req in REQUIRED_KERNEL_SUBSTRINGS.get(base_obj, ()):
+            if not any(req in fn for fn in funcs):
+                errs.append(f"{base_obj}: required perf-gated kernel matching '{req}' not found")
+        for name, lines in funcs.items():
+            q_ops = 0
+            for ln in lines:
+                if A64_STACK_MEM_RE.search(ln) and A64_MEM_OP_RE.search(ln) and A64_QREG_RE.search(ln):
+                    q_ops += 1
+            if name in A64_STRICT_ZERO_Q_SPILL_NAMES or any(
+                name.endswith(sfx) for sfx in A64_STRICT_ZERO_Q_SPILL_SUFFIXES
+            ):
+                checked += 1
+                if q_ops > 0:
+                    errs.append(
+                        f"{name}: {q_ops} AArch64 Q-register stack op(s) (expected 0 on 32-reg NEON core kernel)"
+                    )
+            for pat, max_q, desc in A64_Q_SPILL_CEILING_RULES:
+                if pat.search(name):
+                    checked += 1
+                    if q_ops > max_q:
+                        errs.append(f"{name} ({desc}): {q_ops} AArch64 Q-register stack ops > ceiling {max_q}")
+            if name.endswith("_cmp_pow2_small_bytes"):
+                checked += 1
+                for ln in lines:
+                    if "cmp_outer_bytes" in ln:
+                        errs.append(f"{name}: forbidden call to cmp_outer_bytes in hot small leaf")
+                        break
+        return (len(errs) == 0), errs, checked
 
     if arch != "x86_64":
         for name, lines in funcs.items():
@@ -194,7 +272,8 @@ def audit_disasm(label: str, disasm: str) -> tuple[bool, list[str], int]:
 
 
 def run_objdump(path: str) -> str:
-    tool = shutil.which("objdump") or shutil.which("llvm-objdump")
+    env_tool = os.environ.get("OBJDUMP")
+    tool = (shutil.which(env_tool) if env_tool else None) or shutil.which("objdump") or shutil.which("llvm-objdump")
     if not tool:
         raise RuntimeError("objdump / llvm-objdump not found in PATH")
     return subprocess.check_output([tool, "-dr", path], text=True, stderr=subprocess.PIPE)
@@ -264,6 +343,31 @@ def self_test() -> int:
             "file format elf64-x86-64\n"
             "0000000000000000 <unrelated_fn>:\n"
             "   0: c3 ret\n",
+        ),
+        (
+            "aarch64-clean-ok",
+            True,
+            "file format elf64-littleaarch64\n"
+            "0000000000000000 <ttn32_V_128>:\n"
+            "   0: 6db827e8 stp d8, d9, [sp, #-64]!\n"
+            "   4: ad400400 ldp q0, q1, [x0]\n"
+            "   8: 4c000800 st4 {v0.4s-v3.4s}, [x0]\n"
+            "   c: d65f03c0 ret\n",
+        ),
+        (
+            "aarch64-qspill-fail",
+            False,
+            "file format elf64-littleaarch64\n"
+            "0000000000000000 <ttn64_V_64>:\n"
+            "   0: 3d8003e0 str q0, [sp]\n"
+            "   4: d65f03c0 ret\n",
+        ),
+        (
+            "ttsort_neon.o",
+            False,
+            "file format elf64-littleaarch64\n"
+            "0000000000000000 <unrelated_fn>:\n"
+            "   0: d65f03c0 ret\n",
         ),
     ]
     for name, want_ok, txt in fixtures:

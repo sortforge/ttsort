@@ -58,7 +58,8 @@ def plan_bitonic_32 : Plan := bitonicPlan 5 false
 def plan_neon_i32_256  : Plan := .vtSort 2 6 (.vpm4d4 4 1 false) false
 def plan_neon_i32_512  : Plan := .vtSort 2 7 (.vpm4d4 2 2 false) false
 def plan_neon_i32_1024 : Plan := .vtSort 2 8 (.vpm4d4 4 2 false) false
-def plan_neon_i64_64   : Plan := .vtSort 1 5 (.vpm4d4 2 1 false) false
+def plan_neon_i64_64   : Plan := .bitonicJoin 5 (.vtSort 1 4 .vs16_32 true) (.vtSort 1 4 .vs16_32 false)
+def plan_sse42_i64_64  : Plan := .vtSort 1 5 (.vpm4d4 2 1 false) false
 def plan_neon_i64_128  : Plan := .vtSort 1 6 (.vpm4d4 4 1 false) false
 
 theorem plan_i32_16_sorts_int       (t : Int) (v : Nat → Int) (h : ∀ i, i < 16 → v i ≤ t)   : PlanSortsInt plan_i32_16 t v       := Plan.compile_sorts_int _ (by decide) (by decide) t v h
@@ -88,6 +89,7 @@ theorem plan_neon_i32_256_sorts_int    (t : Int) (v : Nat → Int) (h : ∀ i, i
 theorem plan_neon_i32_512_sorts_int    (t : Int) (v : Nat → Int) (h : ∀ i, i < 512 → v i ≤ t)  : PlanSortsInt plan_neon_i32_512 t v    := Plan.compile_sorts_int _ (by decide) (by decide) t v h
 theorem plan_neon_i32_1024_sorts_int   (t : Int) (v : Nat → Int) (h : ∀ i, i < 1024 → v i ≤ t) : PlanSortsInt plan_neon_i32_1024 t v   := Plan.compile_sorts_int _ (by decide) (by decide) t v h
 theorem plan_neon_i64_64_sorts_int     (t : Int) (v : Nat → Int) (h : ∀ i, i < 64 → v i ≤ t)   : PlanSortsInt plan_neon_i64_64 t v     := Plan.compile_sorts_int _ (by decide) (by decide) t v h
+theorem plan_sse42_i64_64_sorts_int    (t : Int) (v : Nat → Int) (h : ∀ i, i < 64 → v i ≤ t)   : PlanSortsInt plan_sse42_i64_64 t v    := Plan.compile_sorts_int _ (by decide) (by decide) t v h
 theorem plan_neon_i64_128_sorts_int    (t : Int) (v : Nat → Int) (h : ∀ i, i < 128 → v i ≤ t)  : PlanSortsInt plan_neon_i64_128 t v    := Plan.compile_sorts_int _ (by decide) (by decide) t v h
 
 end BinaryVerif
