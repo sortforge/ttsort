@@ -5,7 +5,8 @@ CFLAGS  ?= -O3 -std=c99 -fno-strict-aliasing -fvisibility=hidden -Wall -Wextra -
 HDRS    := include/ttsort.h src/ttsort_internal.h src/ttsort_vpm.inc src/ttsort_merge.inc \
            src/ttsort_topk.inc src/ttsort_topk_vec.inc src/ttsort_compact.inc \
            src/ttsort_select.inc src/ttsort_kv.inc src/ttsort_16.inc src/ttsort_128.inc \
-           src/ttsort_pub_sort.inc src/ttsort_vec128.inc src/ttsort_avx2_32.inc src/ttsort_avx2_i64.inc \
+           src/ttsort_pub_sort.inc src/ttsort_vec128.inc src/ttsort_vec128_32.inc src/ttsort_vec128_64.inc \
+           src/ttsort_vec128_i16.inc src/ttsort_avx2_32.inc src/ttsort_avx2_i64.inc \
            src/ttsort_avx512_32.inc src/ttsort_avx512_64.inc \
            src/ttsort_avx2_i16.inc src/ttsort_avx512_i16.inc \
            src/ttsort_vla_core.inc src/ttsort_vla.inc
