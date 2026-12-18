@@ -40,6 +40,7 @@ def main (args : List String) : IO Unit := do
     , ("ttsort_neon_int32_512",    plan_neon_i32_512.compile)
     , ("ttsort_neon_int32_1024",   plan_neon_i32_1024.compile)
     , ("ttsort_neon_int64_64",     plan_neon_i64_64.compile)
+    , ("ttsort_sse42_int64_64",    plan_sse42_i64_64.compile)
     , ("ttsort_neon_int64_128",    plan_neon_i64_128.compile) ]
   let selected := if args.isEmpty then all else all.filter fun (k, _) => args.contains k
   for (name, circ) in selected do

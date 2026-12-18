@@ -41,6 +41,11 @@ static int cmp_i32(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+static int cmp_u32(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
 static int cmp_i64(const void *a, const void *b) {
     int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
     return (x > y) - (x < y);
@@ -98,6 +103,9 @@ int main(int argc, char **argv) {
     } else if (strcmp(prim, "int32") == 0) {
         elem_sz = 4;
         qcmp = cmp_i32;
+    } else if (strcmp(prim, "uint32") == 0) {
+        elem_sz = 4;
+        qcmp = cmp_u32;
     } else if (strcmp(prim, "int64") == 0) {
         elem_sz = 8;
         qcmp = cmp_i64;
@@ -137,8 +145,8 @@ int main(int argc, char **argv) {
         impls[nimpl].is_djb = (strcmp(name, "2026avx2") == 0 ||
                                strcmp(name, "avx2") == 0 ||
                                strcmp(name, "sse42") == 0 ||
-                               strcmp(name, "avx2useint64") == 0 ||
-                               strcmp(name, "useint64") == 0 ||
+                               strstr(name, "useint32") != NULL ||
+                               strstr(name, "useint64") != NULL ||
                                strcmp(name, "neon") == 0 ||
                                strcmp(name, "aarch64") == 0);
         nimpl++;
@@ -148,7 +156,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    const long long sizes[] = {16, 32, 64, 128, 256, 512, 761, 1024, 4096, 16384, 65536};
+    const long long sizes[] = {16, 32, 64, 128, 256, 512, 761, 768, 1024, 1536, 4096, 16384, 65536};
     const int ns = (int)(sizeof(sizes) / sizeof(sizes[0]));
     const long long maxn = 65536;
     uint8_t *src = alloc64((size_t)maxn * elem_sz);
@@ -195,7 +203,7 @@ int main(int argc, char **argv) {
         }
 
         int iters = (n <= 1024) ? 15 : (n <= 16384) ? 7 : 5;
-        int warm  = (n <= 128) ? 256 : (n <= 2048) ? 24 : 3;
+        int warm  = (n <= 512) ? 256 : (n <= 2048) ? 24 : 3;
         int cnt[MAX_IMPLS];
         memset(cnt, 0, sizeof(cnt));
 

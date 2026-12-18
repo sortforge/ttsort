@@ -169,6 +169,10 @@ def check_tree_metadata(base: pathlib.Path) -> list[str]:
                 for req in ("ttsort_vpm.inc", "ttsort_avx512_i16.inc"):
                     if not (d / req).is_file():
                         errors.append(f"{prim}/{impl}: missing {req}")
+            if prim == "int16" and impl in ("ttsortneon", "ttsortsse42", "ttsortsve"):
+                for req in ("ttsort_vpm.inc", "ttsort_vec128_i16.inc"):
+                    if not (d / req).is_file():
+                        errors.append(f"{prim}/{impl}: missing {req}")
     return errors
 
 

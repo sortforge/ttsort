@@ -261,7 +261,7 @@ sc_isa_flags() {
         ttsortavx512)
             echo "-march=native -mtune=native"
             ;;
-        ttsortavx2|2026avx2|avx2|avx2useint64)
+        ttsortavx2|2026avx2|avx2|avx2useint32|avx2useint64)
             echo "-mavx2 -mno-avx512f -mtune=native"
             ;;
         ttsortsse42|sse42)
@@ -365,9 +365,28 @@ run_supercop() {
 
     "$CC" -O3 -std=c11 "$ROOT/bench/bench_supercop.c" ${DL_LIB[@]+"${DL_LIB[@]}"} -o "$CACHE/bench_supercop"
 
-    # Provide crypto_sort_int64 for uint64 wrappers (avx2useint64, useint64), using
-    # each candidate's own symmetric ISA flags so avx2useint64 stays strictly 256-bit AVX2.
-    local i64_obj="" cand i64_cands=()
+    # Provide crypto_sort_int32 / crypto_sort_int64 for uint32 / uint64 wrappers (useint32, useint64),
+    # using each candidate's own symmetric ISA flags so avx2useint* stays strictly 256-bit AVX2.
+    local i32_obj="" i64_obj="" cand i32_cands=() i64_cands=()
+    has_avx2 && i32_cands+=(2026avx2 avx2)
+    has_sse42 && i32_cands+=(sse42)
+    case "$ARCH" in arm64|aarch64) i32_cands+=(neon aarch64) ;; esac
+    i32_cands+=(portable4)
+    for cand in "${i32_cands[@]}"; do
+        if [ -f "$sc_root/crypto_sort/int32/$cand/sort.c" ]; then
+            mkdir -p "$sodir/i32_helper"
+            local cand_flags=()
+            read -r -a cand_flags <<< "$(sc_isa_flags "$cand")"
+            if "$CC" -O3 "${cand_flags[@]}" -fwrapv -fPIC \
+                -I"$ROOT/bench/supercop_shim" -I"$sc_root/crypto_sort/int32/$cand" \
+                -Dcrypto_sort=crypto_sort_int32 \
+                -c "$sc_root/crypto_sort/int32/$cand/sort.c" -o "$sodir/i32_helper/int32.o" 2>/dev/null; then
+                i32_obj="$sodir/i32_helper/int32.o"
+                break
+            fi
+        fi
+    done
+
     has_avx2 && i64_cands+=(2026avx2)
     case "$ARCH" in arm64|aarch64) i64_cands+=(neon) ;; esac
     i64_cands+=(portable4)
@@ -387,7 +406,7 @@ run_supercop() {
     done
 
     local prim impl
-    for prim in int16 int32 int64 uint64; do
+    for prim in int16 int32 uint32 int64 uint64; do
         local args=() tt_list=() sc_list=()
         case "$ARCH" in
             x86_64|amd64)
@@ -424,6 +443,10 @@ run_supercop() {
                 case "$ARCH" in arm64|aarch64) sc_list+=(neon aarch64) ;; esac
                 sc_list+=(herf radix256sml stdsort)
                 ;;
+            uint32)
+                has_avx2 && sc_list+=(avx2useint32)
+                sc_list+=(useint32 stdsort)
+                ;;
             int64)
                 has_avx2  && sc_list+=(2026avx2)
                 has_sse42 && sc_list+=(sse42)
@@ -438,7 +461,9 @@ run_supercop() {
 
         for impl in "${sc_list[@]}"; do
             local so="$sodir/${prim}_${impl}.${EXT}" extra=""
-            if { [ "$impl" = "avx2useint64" ] || [ "$impl" = "useint64" ]; } && [ -n "$i64_obj" ]; then
+            if { [ "$impl" = "avx2useint32" ] || [ "$impl" = "useint32" ]; } && [ -n "$i32_obj" ]; then
+                extra="$i32_obj"
+            elif { [ "$impl" = "avx2useint64" ] || [ "$impl" = "useint64" ]; } && [ -n "$i64_obj" ]; then
                 extra="$i64_obj"
             fi
             compile_sc_impl "$prim" "$impl" "$sc_root/crypto_sort/$prim/$impl" "$so" "$extra" && args+=("${impl}=${so}")
