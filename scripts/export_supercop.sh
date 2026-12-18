@@ -45,15 +45,20 @@ emit_impl_16() {
         cp "$ROOT/src/ttsort_vpm.inc" "$dir/ttsort_vpm.inc"
         cp "$ROOT/src/ttsort_avx2_i16.inc" "$dir/ttsort_avx2_i16.inc"
         vpm_inc='#include "ttsort_avx2_i16.inc"'
-        vpm_hook='#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
-#define S16_VPM_SORT_POW2_HOOK tt16_vpm_sort_pow2
+        vpm_hook='#if TTSORT_MAX_STACK_BYTES >= 4096
+#define S16_V_POW2_HOOK         tt16_V_pow2_hook
+#define S16_VPM_SORT_POW2_HOOK  tt16_vpm_sort_pow2
+#define S16_VPM_SORT_3POW2_HOOK tt16_vpm_sort_3pow2
+#define S16_VPM_SORT_PAD_HOOK   tt16_vpm_sort_pad
 #endif'
     elif [ "$backend" = "avx512" ]; then
         cp "$ROOT/src/ttsort_vpm.inc" "$dir/ttsort_vpm.inc"
         cp "$ROOT/src/ttsort_avx512_i16.inc" "$dir/ttsort_avx512_i16.inc"
         vpm_inc='#include "ttsort_avx512_i16.inc"'
-        vpm_hook='#if !defined(TTSORT_NO_MALLOC) || TTSORT_MAX_STACK_BYTES >= 4096
-#define S16_VPM_SORT_POW2_HOOK tt512_16_vpm_sort_pow2
+        vpm_hook='#if TTSORT_MAX_STACK_BYTES >= 4096
+#define S16_VPM_SORT_POW2_HOOK  tt512_16_vpm_sort_pow2
+#define S16_VPM_SORT_3POW2_HOOK tt512_16_vpm_sort_3pow2
+#define S16_VPM_SORT_PAD_HOOK   tt512_16_vpm_sort_pad
 #endif'
     fi
 
@@ -136,6 +141,14 @@ emit_impl() {
     mkdir -p "$dir"
     emit_meta "$dir" "$bytes" "$arch_lines"
 
+    local prim_upper=""
+    case "$prim" in
+        int32)  prim_upper="INT32" ;;
+        uint32) prim_upper="UINT32" ;;
+        int64)  prim_upper="INT64" ;;
+        uint64) prim_upper="UINT64" ;;
+    esac
+
     cp "$ROOT/include/ttsort.h" "$dir/ttsort.h"
     cp "$ROOT/src/ttsort_internal.h" "$dir/ttsort_internal.h"
     cp "$ROOT/src/ttsort_vpm.inc" "$dir/ttsort_vpm.inc"
@@ -143,8 +156,19 @@ emit_impl() {
     cp "$ROOT/src/ttsort_pub_sort.inc" "$dir/ttsort_pub_sort.inc"
     if [ "$backend" = "neon" ] || [ "$backend" = "sse42" ]; then
         cp "$ROOT/src/ttsort_vec128.inc" "$dir/ttsort_vec128.inc"
-    elif [ "$backend" = "avx2" ] && [ "$bytes" = "8" ]; then
-        cp "$ROOT/src/ttsort_avx2_i64.inc" "$dir/ttsort_avx2_i64.inc"
+    elif [ "$backend" = "avx2" ]; then
+        if [ "$bytes" = "4" ]; then
+            cp "$ROOT/src/ttsort_avx2_32.inc" "$dir/ttsort_avx2_32.inc"
+        else
+            cp "$ROOT/src/ttsort_avx2_i64.inc" "$dir/ttsort_avx2_i64.inc"
+        fi
+    elif [ "$backend" = "avx512" ]; then
+        if [ "$bytes" = "4" ]; then
+            cp "$ROOT/src/ttsort_avx512_32.inc" "$dir/ttsort_avx512_32.inc"
+            cp "$ROOT/src/ttsort_avx2_32.inc" "$dir/ttsort_avx2_32.inc"
+        else
+            cp "$ROOT/src/ttsort_avx512_64.inc" "$dir/ttsort_avx512_64.inc"
+        fi
     elif [ "$backend" = "sve" ] || [ "$backend" = "rvv" ]; then
         cp "$ROOT/src/ttsort_vla.inc" "$dir/ttsort_vla.inc"
         cp "$ROOT/src/ttsort_vla_core.inc" "$dir/ttsort_vla_core.inc"
@@ -227,9 +251,7 @@ ${port_defs}
 EOF
     fi
     if [ "$backend" = "avx2" ]; then
-        if [ "$bytes" = "4" ]; then
-            extra_defs="#define TTSORT_SUPERCOP_INT32_ONLY 1"
-        else
+        if [ "$bytes" = "8" ]; then
             extra_defs="#define ttsort_avx2_amd_int64         CRYPTO_NAMESPACE(avx2_amd_int64)
 #define ttsort_avx2_amd_int64_down    CRYPTO_NAMESPACE(avx2_amd_int64_down)
 #define ttsort_avx2_amd_uint64        CRYPTO_NAMESPACE(avx2_amd_uint64)
@@ -270,7 +292,7 @@ ${guard}
 #define CRYPTO_NAMESPACE(s) ttsort_sc_${prim}_${impl}_##s
 #endif
 #define TTSORT_SUPERCOP_ONLY 1
-#define TTSORT_SUPERCOP_INT32_ONLY 1
+#define TTSORT_SUPERCOP_${prim_upper}_ONLY 1
 #define ttsort_optblocker_32 CRYPTO_NAMESPACE(ob32)
 #define ttsort_optblocker_64 CRYPTO_NAMESPACE(ob64)
 ${extra_defs}
@@ -298,6 +320,7 @@ ${guard}
 
 /* Namespace all internal symbols to avoid link collisions across SUPERCOP. */
 #define TTSORT_SUPERCOP_ONLY 1
+#define TTSORT_SUPERCOP_${prim_upper}_ONLY 1
 #define ttsort_optblocker_32 CRYPTO_NAMESPACE(ob32)
 #define ttsort_optblocker_64 CRYPTO_NAMESPACE(ob64)
 ${extra_defs}

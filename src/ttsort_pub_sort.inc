@@ -37,6 +37,11 @@
 #define PUB_SYM(name)  PUB_CAT(ttsort, PUB_CAT(PUB_B, name))
 
 #if PUB_BITS == 32
+#ifdef PUB_NATIVE_UINT
+#define PUB_TY          uint32_t
+#define PUB_INT_SYM     PUB_SYM(uint32)
+#define PUB_INT_DN_SYM  PUB_SYM(uint32_down)
+#else
 #define PUB_TY          int32_t
 #define PUB_UTY         uint32_t
 #define PUB_FTY         float
@@ -48,7 +53,13 @@
 #define PUB_UINT_DN_SYM PUB_SYM(uint32_down)
 #define PUB_FLT_SYM     PUB_SYM(float32)
 #define PUB_FLT_DN_SYM  PUB_SYM(float32_down)
+#endif
 #elif PUB_BITS == 64
+#ifdef PUB_NATIVE_UINT
+#define PUB_TY          uint64_t
+#define PUB_INT_SYM     PUB_SYM(uint64)
+#define PUB_INT_DN_SYM  PUB_SYM(uint64_down)
+#else
 #define PUB_TY          int64_t
 #define PUB_UTY         uint64_t
 #define PUB_FTY         double
@@ -60,6 +71,7 @@
 #define PUB_UINT_DN_SYM PUB_SYM(uint64_down)
 #define PUB_FLT_SYM     PUB_SYM(float64)
 #define PUB_FLT_DN_SYM  PUB_SYM(float64_down)
+#endif
 #else
 #error "PUB_BITS must be 32 or 64"
 #endif
@@ -67,6 +79,9 @@
 TTSORT_INTERNAL void PUB_INT_SYM(PUB_TY *x, long long n);
 
 static void PUB_FN(sort_3q2)(PUB_TY *x, long long q) {
+#ifdef PUB_SORT_3POW2
+    if (PUB_SORT_3POW2(x, q + (q >> 1), 0)) return;
+#endif
     long long r = q >> 2;
     PUB_SORT_POW2(x, 4 * r, 1);
     PUB_SORT_POW2(x + 4 * r, 2 * r, 0);
@@ -91,11 +106,16 @@ static inline void PUB_FN(sort_tail)(PUB_TY *x, long long n) {
     if (n >= (PUB_3Q4_MIN_N) && n <= q + (q >> 1) + (q >> 2)) {
 #endif
         long long m = (q >> 1) + (q >> 2);
-        long long r = q >> 3;
-        PUB_SORT_POW2(x, 4 * r, 0);
-        PUB_SORT_POW2(x + 4 * r, 2 * r, 1);
-        PUB_3STAGE_6_DOWN(x, r);
-        for (int i = 0; i < 6; i++) PUB_V_POW2(x + i * r, r, 1);
+#ifdef PUB_SORT_3POW2
+        if (!PUB_SORT_3POW2(x, m, 1))
+#endif
+        {
+            long long r = q >> 3;
+            PUB_SORT_POW2(x, 4 * r, 0);
+            PUB_SORT_POW2(x + 4 * r, 2 * r, 1);
+            PUB_3STAGE_6_DOWN(x, r);
+            for (int i = 0; i < 6; i++) PUB_V_POW2(x + i * r, r, 1);
+        }
         PUB_INT_SYM(x + m, n - m);
     } else {
         PUB_SORT_POW2(x, q, 1);
@@ -113,10 +133,14 @@ void PUB_INT_DN_SYM(PUB_TY *x, long long n) {
         PUB_SORT_POW2(x, n, 1);
         return;
     }
+#ifdef PUB_SORT_3POW2
+    if (ttsort_is_3pow2(n) && PUB_SORT_3POW2(x, n, 1)) return;
+#endif
     PUB_INT_SYM(x, n);
     PUB_REVERSE(x, n);
 }
 
+#if !defined(PUB_NATIVE_UINT) && !defined(PUB_SKIP_UINT)
 void PUB_UINT_SYM(PUB_UTY *x, long long n) {
     if (n <= 1) return;
 #ifdef PUB_UINT_HOOK
@@ -142,7 +166,9 @@ void PUB_UINT_DN_SYM(PUB_UTY *x, long long n) {
     PUB_UINT_SYM(x, n);
     PUB_REVERSE((PUB_TY *)x, n);
 }
+#endif
 
+#if !defined(PUB_NATIVE_UINT) && !defined(PUB_SKIP_FLOAT)
 static inline void PUB_FN(float_flip_arr)(PUB_FTY *x, long long n) {
     long long W = (long long)(PUB_LANES);
     long long i = 0;
@@ -168,32 +194,63 @@ void PUB_FLT_DN_SYM(PUB_FTY *x, long long n) {
     PUB_FLT_SYM(x, n);
     PUB_REVERSE((PUB_TY *)x, n);
 }
+#endif
 
 #undef PUB_CAT2
 #undef PUB_CAT
 #undef PUB_FN
 #undef PUB_SYM
 #undef PUB_TY
+#ifdef PUB_UTY
 #undef PUB_UTY
+#endif
+#ifdef PUB_FTY
 #undef PUB_FTY
+#endif
+#ifdef PUB_SIGN_BIT
 #undef PUB_SIGN_BIT
+#endif
+#ifdef PUB_FLIP_SCALAR
 #undef PUB_FLIP_SCALAR
+#endif
 #undef PUB_INT_SYM
 #undef PUB_INT_DN_SYM
+#ifdef PUB_UINT_SYM
 #undef PUB_UINT_SYM
+#endif
+#ifdef PUB_UINT_DN_SYM
 #undef PUB_UINT_DN_SYM
+#endif
+#ifdef PUB_FLT_SYM
 #undef PUB_FLT_SYM
+#endif
+#ifdef PUB_FLT_DN_SYM
 #undef PUB_FLT_DN_SYM
+#endif
 #undef PUB_PFX
 #undef PUB_B
 #undef PUB_BITS
+#ifdef PUB_VEC
 #undef PUB_VEC
+#endif
+#ifdef PUB_LANES
 #undef PUB_LANES
+#endif
+#ifdef PUB_LOAD
 #undef PUB_LOAD
+#endif
+#ifdef PUB_STORE
 #undef PUB_STORE
+#endif
+#ifdef PUB_SET1
 #undef PUB_SET1
+#endif
+#ifdef PUB_XOR
 #undef PUB_XOR
+#endif
+#ifdef PUB_FLOAT_FLIP
 #undef PUB_FLOAT_FLIP
+#endif
 #undef PUB_DOWN_POW2_MIN
 #undef PUB_Q_INIT
 #ifdef PUB_3Q2_MIN_Q
@@ -217,4 +274,16 @@ void PUB_FLT_DN_SYM(PUB_FTY *x, long long n) {
 #endif
 #ifdef PUB_FLT_HOOK
 #undef PUB_FLT_HOOK
+#endif
+#ifdef PUB_NATIVE_UINT
+#undef PUB_NATIVE_UINT
+#endif
+#ifdef PUB_SKIP_UINT
+#undef PUB_SKIP_UINT
+#endif
+#ifdef PUB_SKIP_FLOAT
+#undef PUB_SKIP_FLOAT
+#endif
+#ifdef PUB_SORT_3POW2
+#undef PUB_SORT_3POW2
 #endif
