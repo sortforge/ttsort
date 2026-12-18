@@ -55,6 +55,7 @@ static inline __m512i A564_FN(sort_8_reg)(__m512i v) {
 #define VPM_REV               tt512_rev8_i64
 #define VPM_LANES             8
 #define VPM_EMIT_3X           1
+#define VPM_NO_VM2_12         1
 #define VPM_REGS_32           1
 #define VPM_ENABLE_BLOCKED_F4 1
 #include "ttsort_vpm.inc"
@@ -109,86 +110,33 @@ static inline void A564_FN(lane_r4)(__m512i *vk, __m512i *vm, __m512i p4) {
     *vk = nk; *vm = nm;
 }
 
-/* 8-XMM AVX-512VL 128-bit sort_16: 4-way ILP, 13-cycle critical path, 0 cross-lane
- * vperms, and 0 ZMM instructions (eliminates Xeon License-2 frequency downclocking). */
-#define A564_MM128(a, b) do { \
-    __m128i tt_lo = A512_64_MIN128((a), (b)); \
-    (b) = A512_64_MAX128((a), (b)); \
-    (a) = tt_lo; \
-} while (0)
-
-#define A564_R1_128(vk, vm) do { \
-    __m128i tt_a = _mm_unpacklo_epi64((vk), (vm)); \
-    __m128i tt_b = _mm_unpackhi_epi64((vm), (vk)); \
-    A564_MM128(tt_a, tt_b); \
-    (vk) = _mm_unpacklo_epi64(tt_a, tt_b); \
-    (vm) = _mm_unpackhi_epi64(tt_a, tt_b); \
-} while (0)
-
-#define A564_SORT16_CORE(v0,v1,v2,v3,v4,v5,v6,v7) do { \
-    A564_MM128(v0, v2); A564_MM128(v1, v3); A564_MM128(v4, v6); A564_MM128(v5, v7); \
-    A564_MM128(v0, v4); A564_MM128(v1, v5); A564_MM128(v2, v6); A564_MM128(v3, v7); \
-    A564_MM128(v0, v1); A564_MM128(v2, v3); A564_MM128(v4, v5); A564_MM128(v6, v7); \
-    A564_MM128(v2, v4); A564_MM128(v3, v5); A564_MM128(v1, v4); A564_MM128(v3, v6); \
-    A564_MM128(v1, v2); A564_MM128(v3, v4); A564_MM128(v5, v6); \
-    A564_R1_128(v0, v7); A564_R1_128(v1, v6); A564_R1_128(v2, v5); A564_R1_128(v3, v4); \
-    A564_MM128(v0, v4); A564_MM128(v1, v5); A564_MM128(v2, v6); A564_MM128(v3, v7); \
-    A564_MM128(v0, v2); A564_MM128(v1, v3); A564_MM128(v4, v6); A564_MM128(v5, v7); \
-    A564_MM128(v0, v1); A564_MM128(v2, v3); A564_MM128(v4, v5); A564_MM128(v6, v7); \
+#define A564_SORT16_CORE(v0,v1) do { \
+    A512_64_MM(v0, v1); \
+    v1 = _mm512_permutex_epi64(v1, 0xB1); A512_64_MM(v0, v1); SPLIT512_U64(v0, v1); A512_64_MM(v0, v1); \
+    v1 = _mm512_permutex_epi64(v1, 0x1B); A512_64_MM(v0, v1); SPLIT512_U64(v0, v1); A512_64_MM(v0, v1); \
+    SPLIT512_Q128_64(v0, v1); A512_64_MM(v0, v1); v1 = tt512_rev8_i64(v1); A512_64_MM(v0, v1); \
+    SPLIT512_U64(v0, v1); A512_64_MM(v0, v1); SPLIT512_H256_64(v0, v1); A512_64_MM(v0, v1); \
+    SPLIT512_Q128_64(v0, v1); A512_64_MM(v0, v1); SPLIT512_U64(v0, v1); \
 } while (0)
 
 TTSORT_NOINLINE static void A564_FN(sort_16)(A512_64_TY *x, int down) {
-    __m128i v0 = _mm_loadu_si128((const __m128i *)(x + 0));
-    __m128i v1 = _mm_loadu_si128((const __m128i *)(x + 2));
-    __m128i v2 = _mm_loadu_si128((const __m128i *)(x + 4));
-    __m128i v3 = _mm_loadu_si128((const __m128i *)(x + 6));
-    __m128i v4 = _mm_loadu_si128((const __m128i *)(x + 8));
-    __m128i v5 = _mm_loadu_si128((const __m128i *)(x + 10));
-    __m128i v6 = _mm_loadu_si128((const __m128i *)(x + 12));
-    __m128i v7 = _mm_loadu_si128((const __m128i *)(x + 14));
-    A564_SORT16_CORE(v0, v1, v2, v3, v4, v5, v6, v7);
+    const __m512i tt_fidx_dn = _mm512_setr_epi64(7,6,3,2,5,4,1,0);
+    __m512i v0 = LOAD512(x + 0); __m512i v1 = LOAD512(x + 8);
+    A564_SORT16_CORE(v0, v1);
     if (!down) {
-        _mm_storeu_si128((__m128i *)(x + 0),  _mm_unpacklo_epi64(v0, v1));
-        _mm_storeu_si128((__m128i *)(x + 2),  _mm_unpacklo_epi64(v2, v3));
-        _mm_storeu_si128((__m128i *)(x + 4),  _mm_unpacklo_epi64(v4, v5));
-        _mm_storeu_si128((__m128i *)(x + 6),  _mm_unpacklo_epi64(v6, v7));
-        _mm_storeu_si128((__m128i *)(x + 8),  _mm_unpackhi_epi64(v0, v1));
-        _mm_storeu_si128((__m128i *)(x + 10), _mm_unpackhi_epi64(v2, v3));
-        _mm_storeu_si128((__m128i *)(x + 12), _mm_unpackhi_epi64(v4, v5));
-        _mm_storeu_si128((__m128i *)(x + 14), _mm_unpackhi_epi64(v6, v7));
+        STORE512(x + 0, _mm512_shuffle_i64x2(v0, v0, 0xD8)); STORE512(x + 8, _mm512_shuffle_i64x2(v1, v1, 0xD8));
     } else {
-        _mm_storeu_si128((__m128i *)(x + 14), _mm_unpacklo_epi64(v1, v0));
-        _mm_storeu_si128((__m128i *)(x + 12), _mm_unpacklo_epi64(v3, v2));
-        _mm_storeu_si128((__m128i *)(x + 10), _mm_unpacklo_epi64(v5, v4));
-        _mm_storeu_si128((__m128i *)(x + 8),  _mm_unpacklo_epi64(v7, v6));
-        _mm_storeu_si128((__m128i *)(x + 6),  _mm_unpackhi_epi64(v1, v0));
-        _mm_storeu_si128((__m128i *)(x + 4),  _mm_unpackhi_epi64(v3, v2));
-        _mm_storeu_si128((__m128i *)(x + 2),  _mm_unpackhi_epi64(v5, v4));
-        _mm_storeu_si128((__m128i *)(x + 0),  _mm_unpackhi_epi64(v7, v6));
+        STORE512(x + 0, _mm512_permutexvar_epi64(tt_fidx_dn, v1)); STORE512(x + 8, _mm512_permutexvar_epi64(tt_fidx_dn, v0));
     }
 }
 
 TTSORT_NOINLINE static void A564_FN(sort_8to16)(A512_64_TY *x, long long n) {
-    __m128i inf = _mm_set1_epi64x(A512_64_INF);
-    __mmask8 m = tt512_mask8(n - 8);
-    __mmask8 m4 = m & 3u, m5 = (m >> 2) & 3u, m6 = (m >> 4) & 3u, m7 = (m >> 6) & 3u;
-    __m128i v0 = _mm_loadu_si128((const __m128i *)(x + 0));
-    __m128i v1 = _mm_loadu_si128((const __m128i *)(x + 2));
-    __m128i v2 = _mm_loadu_si128((const __m128i *)(x + 4));
-    __m128i v3 = _mm_loadu_si128((const __m128i *)(x + 6));
-    __m128i v4 = _mm_mask_loadu_epi64(inf, m4, x + 8);
-    __m128i v5 = _mm_mask_loadu_epi64(inf, m5, TT512_MPTR(x, 10, m5));
-    __m128i v6 = _mm_mask_loadu_epi64(inf, m6, TT512_MPTR(x, 12, m6));
-    __m128i v7 = _mm_mask_loadu_epi64(inf, m7, TT512_MPTR(x, 14, m7));
-    A564_SORT16_CORE(v0, v1, v2, v3, v4, v5, v6, v7);
-    _mm_storeu_si128((__m128i *)(x + 0), _mm_unpacklo_epi64(v0, v1));
-    _mm_storeu_si128((__m128i *)(x + 2), _mm_unpacklo_epi64(v2, v3));
-    _mm_storeu_si128((__m128i *)(x + 4), _mm_unpacklo_epi64(v4, v5));
-    _mm_storeu_si128((__m128i *)(x + 6), _mm_unpacklo_epi64(v6, v7));
-    _mm_mask_storeu_epi64(x + 8,                m4, _mm_unpackhi_epi64(v0, v1));
-    _mm_mask_storeu_epi64(TT512_MPTR(x, 10, m5), m5, _mm_unpackhi_epi64(v2, v3));
-    _mm_mask_storeu_epi64(TT512_MPTR(x, 12, m6), m6, _mm_unpackhi_epi64(v4, v5));
-    _mm_mask_storeu_epi64(TT512_MPTR(x, 14, m7), m7, _mm_unpackhi_epi64(v6, v7));
+    __mmask8 m1 = tt512_mask8(n - 8);
+    __m512i v0 = LOAD512(x);
+    __m512i v1 = _mm512_mask_loadu_epi64(_mm512_set1_epi64(A512_64_INF), m1, x + 8);
+    A564_SORT16_CORE(v0, v1);
+    STORE512(x, _mm512_shuffle_i64x2(v0, v0, 0xD8));
+    _mm512_mask_storeu_epi64(x + 8, m1, _mm512_shuffle_i64x2(v1, v1, 0xD8));
 }
 
 #define A564_SORT32_CORE(v0,v1,v2,v3) do { \
@@ -749,28 +697,7 @@ TTSORT_NOINLINE static void A564_FN(r_3st8)(A512_64_TY *src, A512_64_TY *dst, lo
 TTSORT_NOINLINE static void A564_FN(vpm_finish)(A512_64_TY *x, A512_64_TY *tmp, long long M, int down) {
     A512_64_TY *dst = tmp ? tmp : x;
     A564_FN(vpm_vsort)(x, M);
-    if (M == 16) {
-        const __m512i p4 = _mm512_setr_epi64(7,6,5,4,3,2,1,0);
-        for (int k = 0; k < 8; k++) {
-            __m512i vk = LOAD512(x + 8*k), vm = LOAD512(x + 8*(15 - k));
-            A564_FN(lane_r1)(&vk, &vm);
-            STORE512(x + 8*k, vk); STORE512(x + 8*(15 - k), vm);
-        }
-        A564_FN(vmerge_16)(x);
-        for (int k = 0; k < 8; k++) {
-            __m512i vk = LOAD512(x + 8*k), vm = LOAD512(x + 8*(15 - k));
-            A564_FN(lane_r2)(&vk, &vm);
-            STORE512(x + 8*k, vk); STORE512(x + 8*(15 - k), vm);
-        }
-        A564_FN(vmerge_16)(x);
-        for (int k = 0; k < 8; k++) {
-            __m512i vk = LOAD512(x + 8*k), vm = LOAD512(x + 8*(15 - k));
-            A564_FN(lane_r4)(&vk, &vm, p4);
-            STORE512(dst + 8*k, vk); STORE512(dst + 8*(15 - k), vm);
-        }
-        if (tmp) A564_FN(vmerge16_transpose_out)(tmp, x, 16, 0, down);
-        else     A564_FN(vmerge16_transpose_ip)(x, down);
-    } else if (M == 32 || M == 512) {
+    if (M == 32 || M == 512) {
         long long H = M >> 1, h = H * 8;
         A564_FN(r_1st2)(x, x, M, 1); A564_FN(vmerge_up)(x, H); A564_FN(vmerge_up)(x + h, H);
         A564_FN(r_1st2)(x, x, M, 2); A564_FN(vmerge_up)(x, H); A564_FN(vmerge_up)(x + h, H);
@@ -1147,8 +1074,6 @@ void A564_PUB_SORT(A512_64_TY *x, long long n) {
 #undef A564_FN
 #undef A564_PUB_SORT
 #undef A564_SMM
-#undef A564_MM128
-#undef A564_R1_128
 #undef A564_SORT16_CORE
 #undef A564_SORT32_CORE
 #undef A564_VMERGE8_REG
@@ -1157,8 +1082,6 @@ void A564_PUB_SORT(A512_64_TY *x, long long n) {
 #undef A512_64_TY
 #undef A512_64_MIN
 #undef A512_64_MAX
-#undef A512_64_MIN128
-#undef A512_64_MAX128
 #undef A512_64_MMAX
 #undef A512_64_MM
 #undef A512_64_INF

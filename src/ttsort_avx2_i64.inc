@@ -350,62 +350,81 @@ TTSORT_NOINLINE static void I64_FN(sort_16to32_x)(int64_t *x, long long n, uint6
     STORE(tmp + o2, b0); STORE(tmp + 32 + o2, b1); \
 } while (0)
 
-#define I64_L64_UP(b, OUT_XFORM) do { \
+#if defined(__GNUC__) || defined(__clang__)
+#define I64_BARRIER() __asm__ volatile("" ::: "memory")
+#else
+#define I64_BARRIER() ((void)0)
+#endif
+
+#define I64_L64_UP(b, HAS_XOUT) do { \
     int off = (b) * 32, r = (b) * 8; \
     __m256i x0=LOAD(tmp+off+0),  x1=LOAD(tmp+off+4),  x2=LOAD(tmp+off+8),  x3=LOAD(tmp+off+12); \
     __m256i x4=LOAD(tmp+off+16), x5=LOAD(tmp+off+20), x6=LOAD(tmp+off+24), x7=LOAD(tmp+off+28); \
     I64_VMERGE8_MM(x0, x1, x2, x3, x4, x5, x6, x7); \
     TRANSPOSE_4X4_I64(x0, x1, x2, x3); \
     TRANSPOSE_4X4_I64(x4, x5, x6, x7); \
-    STORE(x + 0*16 + r, OUT_XFORM(x0)); STORE(x + 0*16 + r + 4, OUT_XFORM(x4)); \
-    STORE(x + 1*16 + r, OUT_XFORM(x1)); STORE(x + 1*16 + r + 4, OUT_XFORM(x5)); \
-    STORE(x + 2*16 + r, OUT_XFORM(x2)); STORE(x + 2*16 + r + 4, OUT_XFORM(x6)); \
-    STORE(x + 3*16 + r, OUT_XFORM(x3)); STORE(x + 3*16 + r + 4, OUT_XFORM(x7)); \
+    if (HAS_XOUT) { \
+        __m256i xout = _mm256_set1_epi64x((int64_t)xout_mask); \
+        x0 = _mm256_xor_si256(x0, xout); x4 = _mm256_xor_si256(x4, xout); \
+        x1 = _mm256_xor_si256(x1, xout); x5 = _mm256_xor_si256(x5, xout); \
+        x2 = _mm256_xor_si256(x2, xout); x6 = _mm256_xor_si256(x6, xout); \
+        x3 = _mm256_xor_si256(x3, xout); x7 = _mm256_xor_si256(x7, xout); \
+    } \
+    STORE(x + 0*16 + r, x0); STORE(x + 0*16 + r + 4, x4); \
+    STORE(x + 1*16 + r, x1); STORE(x + 1*16 + r + 4, x5); \
+    STORE(x + 2*16 + r, x2); STORE(x + 2*16 + r + 4, x6); \
+    STORE(x + 3*16 + r, x3); STORE(x + 3*16 + r + 4, x7); \
 } while (0)
 
-#define I64_L64_DN(b, OUT_XFORM) do { \
+#define I64_L64_DN(b, HAS_XOUT) do { \
     int off = (b) * 32, dr = 12 - (b) * 8; \
     __m256i x0=LOAD(tmp+off+0),  x1=LOAD(tmp+off+4),  x2=LOAD(tmp+off+8),  x3=LOAD(tmp+off+12); \
     __m256i x4=LOAD(tmp+off+16), x5=LOAD(tmp+off+20), x6=LOAD(tmp+off+24), x7=LOAD(tmp+off+28); \
     I64_VMERGE8_MM(x0, x1, x2, x3, x4, x5, x6, x7); \
     TRANSPOSE_4X4_I64(x0, x1, x2, x3); \
     TRANSPOSE_4X4_I64(x4, x5, x6, x7); \
-    STORE(x + 3*16 + dr, OUT_XFORM(REV4_I64(x0))); STORE(x + 3*16 + dr - 4, OUT_XFORM(REV4_I64(x4))); \
-    STORE(x + 2*16 + dr, OUT_XFORM(REV4_I64(x1))); STORE(x + 2*16 + dr - 4, OUT_XFORM(REV4_I64(x5))); \
-    STORE(x + 1*16 + dr, OUT_XFORM(REV4_I64(x2))); STORE(x + 1*16 + dr - 4, OUT_XFORM(REV4_I64(x6))); \
-    STORE(x + 0*16 + dr, OUT_XFORM(REV4_I64(x3))); STORE(x + 0*16 + dr - 4, OUT_XFORM(REV4_I64(x7))); \
+    if (HAS_XOUT) { \
+        __m256i xout = _mm256_set1_epi64x((int64_t)xout_mask); \
+        x0 = _mm256_xor_si256(x0, xout); x4 = _mm256_xor_si256(x4, xout); \
+        x1 = _mm256_xor_si256(x1, xout); x5 = _mm256_xor_si256(x5, xout); \
+        x2 = _mm256_xor_si256(x2, xout); x6 = _mm256_xor_si256(x6, xout); \
+        x3 = _mm256_xor_si256(x3, xout); x7 = _mm256_xor_si256(x7, xout); \
+    } \
+    STORE(x + 3*16 + dr, REV4_I64(x0)); STORE(x + 3*16 + dr - 4, REV4_I64(x4)); \
+    STORE(x + 2*16 + dr, REV4_I64(x1)); STORE(x + 2*16 + dr - 4, REV4_I64(x5)); \
+    STORE(x + 1*16 + dr, REV4_I64(x2)); STORE(x + 1*16 + dr - 4, REV4_I64(x6)); \
+    STORE(x + 0*16 + dr, REV4_I64(x3)); STORE(x + 0*16 + dr - 4, REV4_I64(x7)); \
 } while (0)
 
-#define I64_LEAF64_BODY(VS16_FN, OUT_XFORM) do { \
+#define I64_LEAF64_BODY(VS16_FN, HAS_XOUT) do { \
     TTSORT_ALIGN64 int64_t tmp[64]; \
     VS16_FN(x); \
-    I64_L64_R1(0); I64_L64_R1(1); I64_L64_R1(2); I64_L64_R1(3); \
-    I64_L64_V8(0); I64_L64_V8(32); \
-    I64_L64_R2(0); I64_L64_R2(1); I64_L64_R2(2); I64_L64_R2(3); \
+    I64_L64_R1(0); I64_BARRIER(); I64_L64_R1(1); I64_BARRIER(); \
+    I64_L64_R1(2); I64_BARRIER(); I64_L64_R1(3); I64_BARRIER(); \
+    I64_L64_V8(0); I64_BARRIER(); I64_L64_V8(32); I64_BARRIER(); \
+    I64_L64_R2(0); I64_BARRIER(); I64_L64_R2(1); I64_BARRIER(); \
+    I64_L64_R2(2); I64_BARRIER(); I64_L64_R2(3); I64_BARRIER(); \
     if (!down) { \
-        I64_L64_UP(0, OUT_XFORM); I64_L64_UP(1, OUT_XFORM); \
+        I64_L64_UP(0, HAS_XOUT); I64_BARRIER(); I64_L64_UP(1, HAS_XOUT); \
     } else { \
-        I64_L64_DN(0, OUT_XFORM); I64_L64_DN(1, OUT_XFORM); \
+        I64_L64_DN(0, HAS_XOUT); I64_BARRIER(); I64_L64_DN(1, HAS_XOUT); \
     } \
     ttsort_secure_zero(tmp, sizeof tmp); \
 } while (0)
 
 #if !defined(TTSORT_SUPERCOP_UINT64_ONLY) || TTSORT_MAX_STACK_BYTES >= 2048
 TTSORT_NOINLINE static void I64_FN(leaf_64)(int64_t *x, int down) {
-    #define I64_ID(v) (v)
-    I64_LEAF64_BODY(I64_FN(vs16), I64_ID);
-    #undef I64_ID
+    uint64_t xout_mask = 0; (void)xout_mask;
+    I64_LEAF64_BODY(I64_FN(vs16), 0);
 }
 #endif
 
 #ifndef TTSORT_SUPERCOP_INT64_ONLY
 TTSORT_NOINLINE static void I64_FN(leaf_64_x)(int64_t *x, int down, uint64_t xout_mask) {
-    __m256i xout = _mm256_set1_epi64x((int64_t)xout_mask);
-    #define I64_OX(v) _mm256_xor_si256((v), xout)
-    I64_LEAF64_BODY(I64_FN(vs16_xor), I64_OX);
-    #undef I64_OX
+    I64_LEAF64_BODY(I64_FN(vs16_xor), 1);
 }
 #endif
+#undef I64_BARRIER
 #undef I64_LEAF64_BODY
 #undef I64_L64_DN
 #undef I64_L64_UP

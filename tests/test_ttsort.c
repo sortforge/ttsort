@@ -830,7 +830,7 @@ static void check_int16_and_int128(void) {
     if (ttsort_uint16_select(NULL, 0, 0) != 0u || ttsort_uint16_median(NULL, 0) != 0u)
         fail("uint16 empty select/median", 0);
 
-    long long sizes16[] = { 0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 127, 128, 192, 255, 256, 257, 384, 512, 513, 761, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 16384, 32768 };
+    long long sizes16[] = { 0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 127, 128, 192, 255, 256, 257, 384, 512, 513, 761, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384, 24576, 32768 };
     for (size_t si = 0; si < sizeof(sizes16) / sizeof(sizes16[0]); si++) {
         long long n = sizes16[si];
         size_t sz = (size_t)(n > 0 ? n : 1);
@@ -1415,8 +1415,8 @@ static void check_large_thresholds(void) {
 
     /* Large power-of-2 sorts (131072, 262144) asc + desc: hits in-place permute & blocked VPM. */
     {
-        long long bigs[2] = { 131072, 262144 };
-        for (int bi = 0; bi < 2; bi++) {
+        long long bigs[3] = { 131072, 262144, 524288 };
+        for (int bi = 0; bi < 3; bi++) {
             long long n = bigs[bi];
             int32_t *a32 = (int32_t *)malloc((size_t)n * sizeof *a32);
             int64_t *a64 = (int64_t *)malloc((size_t)n * sizeof *a64);
@@ -1437,6 +1437,22 @@ static void check_large_thresholds(void) {
             ttsort_int32_down(a32, n);
             for (long long i = 1; i < n; i++)
                 if (a32[i - 1] < a32[i]) fail("big i32 desc", n);
+
+            uint32_t *u32 = (uint32_t *)a32;
+            ttsort_uint32(u32, n);
+            uint64_t cu32 = 0;
+            for (long long i = 0; i < n; i++) {
+                cu32 ^= u32[i];
+                if (i > 0 && u32[i - 1] > u32[i]) fail("big u32 asc", n);
+            }
+            if (cu32 != x32) fail("big u32 asc xor", n);
+            ttsort_uint32_down(u32, n);
+            cu32 = 0;
+            for (long long i = 0; i < n; i++) {
+                cu32 ^= u32[i];
+                if (i > 0 && u32[i - 1] < u32[i]) fail("big u32 desc", n);
+            }
+            if (cu32 != x32) fail("big u32 desc xor", n);
 
             ttsort_int64(a64, n);
             uint64_t c64 = 0;
@@ -1913,7 +1929,7 @@ static void check_all_backends_direct(void) {
         /* Exercise both Intel (XOR) and AMD (vblendvpd) AVX2 int64 engines on every AVX2 host. */
         const long long ns[] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65,
                                  96, 100, 128, 135, 192, 200, 256, 260, 263, 300, 360, 384, 512, 761, 768, 775,
-                                 1024, 1450, 1536, 2048, 2500, 3072, 4096, 6144, 8192, 10000, 16384, 32768 };
+                                 1024, 1450, 1536, 2048, 2500, 3072, 4096, 6144, 8192, 10000, 12288, 16384, 24576, 32768 };
         for (size_t si = 0; si < sizeof(ns) / sizeof(ns[0]); si++) {
             long long n = ns[si];
             size_t cnt = (size_t)(n > 0 ? n : 1);
@@ -1959,7 +1975,7 @@ int main(void) {
         check_i32_size(n, n <= 256);
         check_i64_size(n, n <= 128);
     }
-    long long large[] = { 513, 761, 768, 821, 1000, 1024, 1536, 2048, 4096, 5000, 8192, 16384, 32768, 65536 };
+    long long large[] = { 513, 761, 768, 821, 1000, 1024, 1536, 2048, 3072, 4096, 5000, 6144, 8192, 12288, 16384, 24576, 32768, 49152, 65536 };
     for (size_t i = 0; i < sizeof(large)/sizeof(large[0]); i++) {
         check_i32_size(large[i], large[i] <= 1024);
         check_i64_size(large[i], large[i] <= 1024);

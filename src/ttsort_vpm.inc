@@ -628,7 +628,7 @@ TTSORT_NOINLINE static void VPM_FN(vf2_8_reg)(VPM_TY *x, long long R, long long 
     }
 }
 
-#ifdef VPM_REGS_32
+#if defined(VPM_REGS_32) && !defined(VPM_NO_VM2_12)
 /* 1-pass <=20-live-register Batcher 2-way merge of 12 + 12 sorted vectors (45 cmp).
  * Stores v0, v1, v2, v23 as soon as finalized so peak live regs stay <= 20
  * (zero Q-register spills on AAPCS64's 24 caller-saved Q regs across GCC & Clang). */
@@ -681,7 +681,7 @@ TTSORT_NOINLINE static void VPM_FN(vm2_12)(VPM_TY *x) {
 #endif
 #endif /* VPM_EMIT_3X */
 
-#if defined(VPM_EMIT_3X) && defined(VPM_REGS_32)
+#if defined(VPM_EMIT_3X) && defined(VPM_REGS_32) && !defined(VPM_NO_VM2_12)
 #define VPM_VSORT_24(VS12) \
     if (M == 24) { \
         VPM_FN(VS12)(x); \
@@ -1002,6 +1002,7 @@ TTSORT_NOINLINE static void VPM_FN(reverse_xor)(VPM_TY *x, long long n) {
 #undef VPM_NO_VMERGE
 #undef VPM_EMIT_VS6
 #undef VPM_EMIT_3X
+#undef VPM_NO_VM2_12
 #undef VPM_EMIT_VMERGE_16
 #undef VPM_EMIT_XOR_IN
 #undef VPM_EMIT_REVERSE_XOR

@@ -365,8 +365,6 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
 #define A512_64_TY         int64_t
 #define A512_64_MIN        _mm512_min_epi64
 #define A512_64_MAX        _mm512_max_epi64
-#define A512_64_MIN128     _mm_min_epi64
-#define A512_64_MAX128     _mm_max_epi64
 #define A512_64_MMAX       _mm512_mask_max_epi64
 #define A512_64_MM         MINMAX64_512
 #define A512_64_INF        INT64_MAX
@@ -381,8 +379,6 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
 #define A512_64_TY          uint64_t
 #define A512_64_MIN         _mm512_min_epu64
 #define A512_64_MAX         _mm512_max_epu64
-#define A512_64_MIN128      _mm_min_epu64
-#define A512_64_MAX128      _mm_max_epu64
 #define A512_64_MMAX        _mm512_mask_max_epu64
 #define A512_64_MM          MINMAX64U_512
 #define A512_64_INF         (-1LL)
