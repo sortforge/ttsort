@@ -1,82 +1,82 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="446" viewBox="0 0 1080 446" fill="#F0F6FC" role="img" aria-labelledby="title description" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" style="font-variant-numeric:tabular-nums">
-  <title id="title">ttsort v0.2.0 speedups across SIMD architectures</title>
-  <desc id="description">Speedup relative to each architecture baseline (dashed line = 1.00×) at 1,024 and 65,536 elements across x86-64 AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, and WebAssembly SIMD128.</desc>
-  <text x="6" y="27" font-size="20" fill="#ADB7C2">ttsort v0.2.0 Cross-ISA</text>
-  <text x="345" y="27" font-size="21" font-weight="600">1,024 elements</text>
-  <text x="725" y="27" font-size="21" font-weight="600">65,536 elements</text>
+  <title id="title">ttsort speedups across SIMD architectures</title>
+  <desc id="description">Speedup relative to each architecture baseline (dashed line = 1.00×) at 761 and 4,096 elements across x86-64 AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, and WebAssembly SIMD128.</desc>
+  <text x="6" y="27" font-size="20" fill="#ADB7C2">ttsort Cross-ISA</text>
+  <text x="345" y="27" font-size="21" font-weight="600">761 elements (sntrup761)</text>
+  <text x="725" y="27" font-size="21" font-weight="600">4,096 elements</text>
   <path d="M6 45H1074" stroke="#3D444D" stroke-width="1.5"/>
-  <path d="M359.3 60v344" stroke="#6E7681" stroke-width="1.7" stroke-dasharray="4 4"/>
-  <path d="M739.3 60v344" stroke="#6E7681" stroke-width="1.7" stroke-dasharray="4 4"/>
+  <path d="M355.4 60v344" stroke="#6E7681" stroke-width="1.7" stroke-dasharray="4 4"/>
+  <path d="M735.4 60v344" stroke="#6E7681" stroke-width="1.7" stroke-dasharray="4 4"/>
   <text x="6" y="83" font-size="20" font-weight="600">AVX-512 vs djbsort (int64)</text>
   <path d="M345 76h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 76h42.1" stroke="#FF633E" stroke-width="10"/>
-  <circle cx="387.1" cy="76" r="9" fill="#FF633E"/>
-  <text x="695" y="83" font-size="21" font-weight="600" text-anchor="end">2.94×</text>
+  <path d="M345 76h28.6" stroke="#FF633E" stroke-width="10"/>
+  <circle cx="373.6" cy="76" r="9" fill="#FF633E"/>
+  <text x="695" y="83" font-size="21" font-weight="600" text-anchor="end">2.74×</text>
   <path d="M725 76h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M725 76h42.5" stroke="#FF633E" stroke-width="10"/>
-  <circle cx="767.5" cy="76" r="9" fill="#FF633E"/>
-  <text x="1074" y="83" font-size="21" font-weight="600" text-anchor="end">2.97×</text>
+  <path d="M725 76h33.0" stroke="#FF633E" stroke-width="10"/>
+  <circle cx="758.0" cy="76" r="9" fill="#FF633E"/>
+  <text x="1074" y="83" font-size="21" font-weight="600" text-anchor="end">3.16×</text>
   <text x="6" y="127" font-size="20" font-weight="600">AVX2 vs djbsort (int64)</text>
   <path d="M345 120h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 120h28.9" stroke="#FFDB55" stroke-width="10"/>
-  <circle cx="373.9" cy="120" r="9" fill="#FFDB55"/>
-  <text x="695" y="127" font-size="21" font-weight="600" text-anchor="end">2.02×</text>
+  <path d="M345 120h17.8" stroke="#FFDB55" stroke-width="10"/>
+  <circle cx="362.8" cy="120" r="9" fill="#FFDB55"/>
+  <text x="695" y="127" font-size="21" font-weight="600" text-anchor="end">1.70×</text>
   <path d="M725 120h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M725 120h26.4" stroke="#FFDB55" stroke-width="10"/>
-  <circle cx="751.4" cy="120" r="9" fill="#FFDB55"/>
-  <text x="1074" y="127" font-size="21" font-weight="600" text-anchor="end">1.84×</text>
+  <path d="M725 120h21.3" stroke="#FFDB55" stroke-width="10"/>
+  <circle cx="746.3" cy="120" r="9" fill="#FFDB55"/>
+  <text x="1074" y="127" font-size="21" font-weight="600" text-anchor="end">2.04×</text>
   <text x="6" y="171" font-size="20" font-weight="600">SSE4.2 vs djb sse42 (int32)</text>
   <path d="M345 164h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 164h19.8" stroke="#58A6FF" stroke-width="10"/>
-  <circle cx="364.8" cy="164" r="9" fill="#58A6FF"/>
-  <text x="695" y="171" font-size="21" font-weight="600" text-anchor="end">1.38×</text>
+  <path d="M345 164h12.0" stroke="#58A6FF" stroke-width="10"/>
+  <circle cx="357.0" cy="164" r="9" fill="#58A6FF"/>
+  <text x="695" y="171" font-size="21" font-weight="600" text-anchor="end">1.15×</text>
   <path d="M725 164h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M725 164h18.2" stroke="#58A6FF" stroke-width="10"/>
-  <circle cx="743.2" cy="164" r="9" fill="#58A6FF"/>
-  <text x="1074" y="171" font-size="21" font-weight="600" text-anchor="end">1.27×</text>
+  <path d="M725 164h14.8" stroke="#58A6FF" stroke-width="10"/>
+  <circle cx="739.8" cy="164" r="9" fill="#58A6FF"/>
+  <text x="1074" y="171" font-size="21" font-weight="600" text-anchor="end">1.41×</text>
   <text x="6" y="215" font-size="20" font-weight="600">SSE4.2 vs djb sse42 (int64)</text>
   <path d="M345 208h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 208h24.5" stroke="#58A6FF" stroke-width="10"/>
-  <circle cx="369.5" cy="208" r="9" fill="#58A6FF"/>
-  <text x="695" y="215" font-size="21" font-weight="600" text-anchor="end">1.72×</text>
+  <path d="M345 208h15.5" stroke="#58A6FF" stroke-width="10"/>
+  <circle cx="360.5" cy="208" r="9" fill="#58A6FF"/>
+  <text x="695" y="215" font-size="21" font-weight="600" text-anchor="end">1.49×</text>
   <path d="M725 208h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M725 208h22.8" stroke="#58A6FF" stroke-width="10"/>
-  <circle cx="747.8" cy="208" r="9" fill="#58A6FF"/>
-  <text x="1074" y="215" font-size="21" font-weight="600" text-anchor="end">1.60×</text>
+  <path d="M725 208h18.1" stroke="#58A6FF" stroke-width="10"/>
+  <circle cx="743.1" cy="208" r="9" fill="#58A6FF"/>
+  <text x="1074" y="215" font-size="21" font-weight="600" text-anchor="end">1.74×</text>
   <text x="6" y="259" font-size="20" font-weight="600">ARM64 SVE vs djb (int32)</text>
   <path d="M345 252h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 252h89.6" stroke="#3FB950" stroke-width="10"/>
-  <circle cx="434.6" cy="252" r="9" fill="#3FB950"/>
-  <text x="695" y="259" font-size="21" font-weight="600" text-anchor="end">6.26×</text>
+  <path d="M345 252h63.0" stroke="#3FB950" stroke-width="10"/>
+  <circle cx="408.0" cy="252" r="9" fill="#3FB950"/>
+  <text x="695" y="259" font-size="21" font-weight="600" text-anchor="end">6.04×</text>
   <path d="M725 252h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M725 252h86.5" stroke="#3FB950" stroke-width="10"/>
-  <circle cx="811.5" cy="252" r="9" fill="#3FB950"/>
-  <text x="1074" y="259" font-size="21" font-weight="600" text-anchor="end">6.05×</text>
+  <path d="M725 252h69.1" stroke="#3FB950" stroke-width="10"/>
+  <circle cx="794.1" cy="252" r="9" fill="#3FB950"/>
+  <text x="1074" y="259" font-size="21" font-weight="600" text-anchor="end">6.62×</text>
   <text x="6" y="303" font-size="20" font-weight="600">ARM64 NEON vs djb (int32)</text>
   <path d="M345 296h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 296h146.4" stroke="#3FB950" stroke-width="10"/>
-  <circle cx="491.4" cy="296" r="9" fill="#3FB950"/>
-  <text x="695" y="303" font-size="21" font-weight="600" text-anchor="end">10.23×</text>
+  <path d="M345 296h88.2" stroke="#3FB950" stroke-width="10"/>
+  <circle cx="433.2" cy="296" r="9" fill="#3FB950"/>
+  <text x="695" y="303" font-size="21" font-weight="600" text-anchor="end">8.45×</text>
   <path d="M725 296h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M725 296h135.0" stroke="#3FB950" stroke-width="10"/>
-  <circle cx="860.0" cy="296" r="9" fill="#3FB950"/>
-  <text x="1074" y="303" font-size="21" font-weight="600" text-anchor="end">9.44×</text>
+  <path d="M725 296h112.8" stroke="#3FB950" stroke-width="10"/>
+  <circle cx="837.8" cy="296" r="9" fill="#3FB950"/>
+  <text x="1074" y="303" font-size="21" font-weight="600" text-anchor="end">10.81×</text>
   <text x="6" y="347" font-size="20" font-weight="600">WASM128 vs JS sort (int32)</text>
   <path d="M345 340h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 340h18.7" stroke="#BC8CFF" stroke-width="10"/>
-  <circle cx="363.7" cy="340" r="9" fill="#BC8CFF"/>
-  <text x="695" y="347" font-size="21" font-weight="600" text-anchor="end">1.30×</text>
+  <path d="M345 340h15.0" stroke="#BC8CFF" stroke-width="10"/>
+  <circle cx="360.0" cy="340" r="9" fill="#BC8CFF"/>
+  <text x="695" y="347" font-size="21" font-weight="600" text-anchor="end">1.43×</text>
   <path d="M725 340h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M725 340h125.8" stroke="#BC8CFF" stroke-width="10"/>
-  <circle cx="850.8" cy="340" r="9" fill="#BC8CFF"/>
-  <text x="1074" y="347" font-size="21" font-weight="600" text-anchor="end">8.79×</text>
+  <path d="M725 340h58.4" stroke="#BC8CFF" stroke-width="10"/>
+  <circle cx="783.4" cy="340" r="9" fill="#BC8CFF"/>
+  <text x="1074" y="347" font-size="21" font-weight="600" text-anchor="end">5.60×</text>
   <text x="6" y="391" font-size="20" font-weight="600">WASM128 vs scalar (int32)</text>
   <path d="M345 384h240" stroke="#2B3139" stroke-width="2"/>
-  <path d="M345 384h92.2" stroke="#BC8CFF" stroke-width="10"/>
-  <circle cx="437.2" cy="384" r="9" fill="#BC8CFF"/>
-  <text x="695" y="391" font-size="21" font-weight="600" text-anchor="end">6.44×</text>
+  <path d="M345 384h82.9" stroke="#BC8CFF" stroke-width="10"/>
+  <circle cx="427.9" cy="384" r="9" fill="#BC8CFF"/>
+  <text x="695" y="391" font-size="21" font-weight="600" text-anchor="end">7.95×</text>
   <path d="M725 384h240" stroke="#2B3139" stroke-width="2"/>
   <path d="M725 384h222.2" stroke="#BC8CFF" stroke-width="10"/>
   <circle cx="947.2" cy="384" r="9" fill="#BC8CFF"/>
-  <text x="1074" y="391" font-size="21" font-weight="600" text-anchor="end">15.53×</text>
+  <text x="1074" y="391" font-size="21" font-weight="600" text-anchor="end">21.30×</text>
 </svg>

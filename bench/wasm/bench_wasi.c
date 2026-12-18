@@ -50,7 +50,7 @@ static void emit(FILE *jf, const char *op, long long n,
 
 int main(void) {
     const char *json_path = getenv("TTSORT_JSON_OUT");
-    FILE *jf = (json_path && json_path[0]) ? fopen(json_path, "a") : NULL;
+    FILE *jf = (json_path && json_path[0]) ? fopen(json_path, "w") : NULL;
 
     const long long MAXN = 65536;
     int32_t *s32 = malloc((size_t)MAXN * sizeof(int32_t));

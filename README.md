@@ -19,7 +19,7 @@ ttsort is a library for sorting, selecting, and compacting numeric arrays in con
 
 All numbers are single-process interleaved medians against [eBACS / SUPERCOP 2026](https://bench.cr.yp.to/supercop.html) and [sort-research-rs](https://github.com/Voultapher/sort-research-rs).
 
-On 32- and 64-bit integer sorts, ttsort matches or beats djbsort across AVX-512, AVX2, and ARM64 NEON. On random inputs, it also beats non-constant-time Google vqsort and Intel x86-simd-sort up to 16K elements. Past 16K-64K elements, single-threaded O(n log^2 n) networks fall behind data-dependent quicksort and radix sorts. [Full results and methodology](bench/).
+On 32- and 64-bit integer sorts, ttsort matches or beats djbsort across AVX-512, AVX2, and ARM64 NEON, with native SIMD VPM-Sort kernels for 16-bit integers as well. On random inputs, it also beats non-constant-time Google vqsort and Intel x86-simd-sort up to 4K-16K elements. Past 16K-64K elements, single-threaded O(n log^2 n) networks fall behind data-dependent quicksort and radix sorts. [Full results and methodology](bench/).
 
 ## Scope
 

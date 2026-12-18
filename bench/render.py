@@ -18,6 +18,7 @@ PLATFORM_ORDER = [
     "x86_64-epyc-zen2",
     "arm64-linux",
     "arm64-macos",
+    "x86_64-xeon-wasm",
     "x86_64-alderlake-wasm",
 ]
 
@@ -28,6 +29,7 @@ PLATFORM_TITLES = {
     "x86_64-epyc-zen2": "x86-64 AVX2 (AMD EPYC 7B12 Zen 2)",
     "arm64-linux": "ARM64 Linux",
     "arm64-macos": "ARM64 macOS",
+    "x86_64-xeon-wasm": "WebAssembly SIMD128 (Intel Xeon, Node V8 + Wasmtime)",
     "x86_64-alderlake-wasm": "WebAssembly SIMD128 (Intel Alder Lake, Node V8)",
 }
 
@@ -41,6 +43,8 @@ SC_DISPLAY = {
     "2026avx2": "2026avx2 (djb)",
     "avx2": "avx2 (djb)",
     "sse42": "sse42 (djb)",
+    "avx2useint32": "avx2useint32 (djb)",
+    "useint32": "useint32 (djb)",
     "avx2useint64": "avx2useint64 (djb)",
     "useint64": "useint64 (djb)",
     "aarch64": "aarch64 (djb)",
@@ -51,7 +55,7 @@ SC_DISPLAY = {
     "stdsort": "std::sort",
 }
 
-DJB_IMPLS = {"2026avx2", "avx2", "avx2useint64", "useint64", "aarch64", "neon"}
+DJB_IMPLS = {"2026avx2", "avx2", "sse42", "avx2useint32", "useint32", "avx2useint64", "useint64", "aarch64", "neon"}
 
 
 def load_results():
@@ -142,7 +146,7 @@ def render_supercop_section(data, labels):
         lines.append(f"### {title} ({unit})")
         lines.append("")
 
-        for prim in ("int16", "int32", "int64", "uint64"):
+        for prim in ("int16", "int32", "uint32", "int64", "uint64"):
             precs = sorted([r for r in recs if r["primitive"] == prim], key=lambda x: x["n"])
             if not precs:
                 continue
@@ -412,14 +416,14 @@ def render_supercop_svg(data, dark=False):
         ("std::sort", "stdsort", "base"),
     ]
 
-    i32_1k = ratios_for("int32", 1024, i32_entries)
-    i32_64k = ratios_for("int32", 65536, i32_entries)
-    i64_1k = ratios_for("int64", 1024, i64_entries)
-    i64_64k = ratios_for("int64", 65536, i64_entries)
-    if not (i32_1k and i32_64k and i64_1k and i64_64k):
+    i32_761 = ratios_for("int32", 761, i32_entries)
+    i32_4k = ratios_for("int32", 4096, i32_entries)
+    i64_761 = ratios_for("int64", 761, i64_entries)
+    i64_4k = ratios_for("int64", 4096, i64_entries)
+    if not (i32_761 and i32_4k and i64_761 and i64_4k):
         return None
 
-    all_vals = [v for grp in (i32_1k, i32_64k, i64_1k, i64_64k) for _, v, _ in grp]
+    all_vals = [v for grp in (i32_761, i32_4k, i64_761, i64_4k) for _, v, _ in grp]
     max_val = max(3.0, max(all_vals) * 1.08)
 
     pal = {
@@ -456,8 +460,8 @@ def render_supercop_svg(data, dark=False):
 
         dash_h = len(left_rows) * row_step - 8
         for col_lbl, x0, vx, rows in (
-            ("1,024 elements", x1, v1_x, left_rows),
-            ("65,536 elements", x2, v2_x, right_rows),
+            ("761 elements (sntrup761)", x1, v1_x, left_rows),
+            ("4,096 elements", x2, v2_x, right_rows),
         ):
             parts.append(f'    <g aria-label="{col_lbl}">')
             bx = x0 + unit_px
@@ -481,21 +485,21 @@ def render_supercop_svg(data, dark=False):
         parts.append("  </g>")
         return "\n".join(parts)
 
-    g1 = draw_group("int32", i32_1k, i32_64k, 66, False)
-    g2 = draw_group("int64", i64_1k, i64_64k, 246, True)
+    g1 = draw_group("int32", i32_761, i32_4k, 66, False)
+    g2 = draw_group("int64", i64_761, i64_4k, 246, True)
     height = 416
     cpu_lbl = src["meta"].get("cpu_model", "x86-64 AVX-512")
     desc = (
         f"SUPERCOP 2026, {cpu_lbl}. Speed relative to djbsort (2026avx2). "
-        f"At 1,024 and 65,536 elements, ttsort AVX-512 reaches {i32_1k[0][1]:.2f}× and {i32_64k[0][1]:.2f}× for int32, "
-        f"and {i64_1k[0][1]:.2f}× and {i64_64k[0][1]:.2f}× for int64."
+        f"At 761 and 4,096 elements, ttsort AVX-512 reaches {i32_761[0][1]:.2f}× and {i32_4k[0][1]:.2f}× for int32, "
+        f"and {i64_761[0][1]:.2f}× and {i64_4k[0][1]:.2f}× for int64."
     )
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="{height}" viewBox="0 0 1080 {height}" fill="{pal["text"]}" role="img" aria-labelledby="title description" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" style="font-variant-numeric:tabular-nums">
   <title id="title">Sorting speed relative to djbsort</title>
   <desc id="description">{desc}</desc>
   <text x="6" y="27" font-size="20" fill="{pal["muted"]}">SUPERCOP 2026 (x86-64)</text>
-  <text x="318" y="27" font-size="22" font-weight="600">1,024 elements</text>
-  <text x="711" y="27" font-size="22" font-weight="600">65,536 elements</text>
+  <text x="318" y="27" font-size="22" font-weight="600">761 elements (sntrup761)</text>
+  <text x="711" y="27" font-size="22" font-weight="600">4,096 elements</text>
   <path d="M6 45H1074" stroke="{pal["rule"]}" stroke-width="1.5"/>
 {g1}
 {g2}
@@ -529,33 +533,33 @@ def render_backends_svg(data, dark=False):
                     return b / v
         return None
 
-    # Gather cross-ISA highlight rows (1024 and 65536, int32 & int64)
+    # Gather cross-ISA highlight rows (761 and 4096, int32 & int64)
     avx512_lbl = "x86_64-xeon-avx512" if "x86_64-xeon-avx512" in data else "x86_64-avx512"
     cand = [
-        ("AVX-512 vs djbsort (int64)", sc_ratio(avx512_lbl, "int64", 1024, "ttsortavx512", "2026avx2"),
-         sc_ratio(avx512_lbl, "int64", 65536, "ttsortavx512", "2026avx2"), "top"),
-        ("AVX2 vs djbsort (int64)", sc_ratio("x86_64-alderlake-avx2", "int64", 1024, "ttsortavx2", "2026avx2"),
-         sc_ratio("x86_64-alderlake-avx2", "int64", 65536, "ttsortavx2", "2026avx2"), "mid"),
-        ("SSE4.2 vs djb sse42 (int32)", sc_ratio("x86_64-alderlake-avx2", "int32", 1024, "ttsortsse42", "sse42"),
-         sc_ratio("x86_64-alderlake-avx2", "int32", 65536, "ttsortsse42", "sse42"), "low"),
-        ("SSE4.2 vs djb sse42 (int64)", sc_ratio("x86_64-alderlake-avx2", "int64", 1024, "ttsortsse42", "sse42"),
-         sc_ratio("x86_64-alderlake-avx2", "int64", 65536, "ttsortsse42", "sse42"), "low"),
-        ("ARM64 SVE vs djb (int32)", sc_ratio("arm64-linux", "int32", 1024, "ttsortsve", "aarch64"),
-         sc_ratio("arm64-linux", "int32", 65536, "ttsortsve", "aarch64"), "green"),
-        ("ARM64 NEON vs djb (int32)", sc_ratio("arm64-macos", "int32", 1024, "ttsortneon", "aarch64"),
-         sc_ratio("arm64-macos", "int32", 65536, "ttsortneon", "aarch64"), "green"),
+        ("AVX-512 vs djbsort (int64)", sc_ratio(avx512_lbl, "int64", 761, "ttsortavx512", "2026avx2"),
+         sc_ratio(avx512_lbl, "int64", 4096, "ttsortavx512", "2026avx2"), "top"),
+        ("AVX2 vs djbsort (int64)", sc_ratio("x86_64-alderlake-avx2", "int64", 761, "ttsortavx2", "2026avx2"),
+         sc_ratio("x86_64-alderlake-avx2", "int64", 4096, "ttsortavx2", "2026avx2"), "mid"),
+        ("SSE4.2 vs djb sse42 (int32)", sc_ratio("x86_64-alderlake-avx2", "int32", 761, "ttsortsse42", "sse42"),
+         sc_ratio("x86_64-alderlake-avx2", "int32", 4096, "ttsortsse42", "sse42"), "low"),
+        ("SSE4.2 vs djb sse42 (int64)", sc_ratio("x86_64-alderlake-avx2", "int64", 761, "ttsortsse42", "sse42"),
+         sc_ratio("x86_64-alderlake-avx2", "int64", 4096, "ttsortsse42", "sse42"), "low"),
+        ("ARM64 SVE vs djb (int32)", sc_ratio("arm64-linux", "int32", 761, "ttsortsve", "aarch64"),
+         sc_ratio("arm64-linux", "int32", 4096, "ttsortsve", "aarch64"), "green"),
+        ("ARM64 NEON vs djb (int32)", sc_ratio("arm64-macos", "int32", 761, "ttsortneon", "aarch64"),
+         sc_ratio("arm64-macos", "int32", 4096, "ttsortneon", "aarch64"), "green"),
     ]
-    w_lbl = "x86_64-alderlake-wasm" if "x86_64-alderlake-wasm" in data else "x86_64-xeon-wasm"
+    w_lbl = "x86_64-xeon-wasm" if "x86_64-xeon-wasm" in data else "x86_64-alderlake-wasm"
     cand.append((
         "WASM128 vs JS sort (int32)",
-        wasm_ratio(w_lbl, "node-v8", "i32", 1024, "js_typedarray"),
-        wasm_ratio(w_lbl, "node-v8", "i32", 65536, "js_typedarray"),
+        wasm_ratio(w_lbl, "node-v8", "i32", 761, "js_typedarray"),
+        wasm_ratio(w_lbl, "node-v8", "i32", 4096, "js_typedarray"),
         "purple",
     ))
     cand.append((
         "WASM128 vs scalar (int32)",
-        wasm_ratio(w_lbl, "node-v8", "i32", 1024, "ttsort_scalar"),
-        wasm_ratio(w_lbl, "node-v8", "i32", 65536, "ttsort_scalar"),
+        wasm_ratio(w_lbl, "node-v8", "i32", 761, "ttsort_scalar"),
+        wasm_ratio(w_lbl, "node-v8", "i32", 4096, "ttsort_scalar"),
         "purple",
     ))
 
@@ -606,11 +610,11 @@ def render_backends_svg(data, dark=False):
             body.append(f'  <text x="{vx:.0f}" y="{ty:.0f}" font-size="21" font-weight="600" text-anchor="end">{val:.2f}×</text>')
 
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="{height}" viewBox="0 0 1080 {height}" fill="{pal["text"]}" role="img" aria-labelledby="title description" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" style="font-variant-numeric:tabular-nums">
-  <title id="title">ttsort v0.2.0 speedups across SIMD architectures</title>
-  <desc id="description">Speedup relative to each architecture baseline (dashed line = 1.00×) at 1,024 and 65,536 elements across x86-64 AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, and WebAssembly SIMD128.</desc>
-  <text x="6" y="27" font-size="20" fill="{pal["muted"]}">ttsort v0.2.0 Cross-ISA</text>
-  <text x="345" y="27" font-size="21" font-weight="600">1,024 elements</text>
-  <text x="725" y="27" font-size="21" font-weight="600">65,536 elements</text>
+  <title id="title">ttsort speedups across SIMD architectures</title>
+  <desc id="description">Speedup relative to each architecture baseline (dashed line = 1.00×) at 761 and 4,096 elements across x86-64 AVX-512, AVX2, SSE4.2, ARM64 SVE/NEON, and WebAssembly SIMD128.</desc>
+  <text x="6" y="27" font-size="20" fill="{pal["muted"]}">ttsort Cross-ISA</text>
+  <text x="345" y="27" font-size="21" font-weight="600">761 elements (sntrup761)</text>
+  <text x="725" y="27" font-size="21" font-weight="600">4,096 elements</text>
   <path d="M6 45H1074" stroke="{pal["rule"]}" stroke-width="1.5"/>
 {chr(10).join(body)}
 </svg>
@@ -653,7 +657,7 @@ def main():
         "```bash",
         "make bench                               # local throughput (bench_ttsort.c)",
         "./bench/bench.sh <git-ref>               # single-process interleaved A/B vs a git ref",
-        "make bench-supercop                      # head-to-head vs eBACS / SUPERCOP 2026 (int16/32/64, uint64)",
+        "make bench-supercop                      # head-to-head vs eBACS / SUPERCOP 2026 (int16/32/64, uint32/64)",
         "make bench-srr                           # head-to-head vs sort-research-rs (i32/u64/f32 x 3 dists)",
         "make bench-primitives                    # interleaved oblivious primitives across native backends",
         "make bench-wasm                          # WebAssembly SIMD128 (Node/V8 + Wasmtime)",
