@@ -18,6 +18,7 @@ PLATFORM_ORDER = [
     "x86_64-epyc-zen2",
     "arm64-linux",
     "arm64-macos",
+    "x86_64-xeon-wasm",
     "x86_64-alderlake-wasm",
 ]
 
@@ -28,6 +29,7 @@ PLATFORM_TITLES = {
     "x86_64-epyc-zen2": "x86-64 AVX2 (AMD EPYC 7B12 Zen 2)",
     "arm64-linux": "ARM64 Linux",
     "arm64-macos": "ARM64 macOS",
+    "x86_64-xeon-wasm": "WebAssembly SIMD128 (Intel Xeon, Node V8 + Wasmtime)",
     "x86_64-alderlake-wasm": "WebAssembly SIMD128 (Intel Alder Lake, Node V8)",
 }
 
@@ -547,7 +549,7 @@ def render_backends_svg(data, dark=False):
         ("ARM64 NEON vs djb (int32)", sc_ratio("arm64-macos", "int32", 761, "ttsortneon", "aarch64"),
          sc_ratio("arm64-macos", "int32", 4096, "ttsortneon", "aarch64"), "green"),
     ]
-    w_lbl = "x86_64-alderlake-wasm" if "x86_64-alderlake-wasm" in data else "x86_64-xeon-wasm"
+    w_lbl = "x86_64-xeon-wasm" if "x86_64-xeon-wasm" in data else "x86_64-alderlake-wasm"
     cand.append((
         "WASM128 vs JS sort (int32)",
         wasm_ratio(w_lbl, "node-v8", "i32", 761, "js_typedarray"),
