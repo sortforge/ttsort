@@ -56,6 +56,7 @@ static int cmp_u32_asc(const void *a, const void *b) {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
     return (x > y) - (x < y);
 }
+static int cmp_u32_desc(const void *a, const void *b) { return -cmp_u32_asc(a, b); }
 static int cmp_i64_asc(const void *a, const void *b) {
     int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
     return (x > y) - (x < y);
@@ -65,6 +66,7 @@ static int cmp_u64_asc(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
     return (x > y) - (x < y);
 }
+static int cmp_u64_desc(const void *a, const void *b) { return -cmp_u64_asc(a, b); }
 
 static void fail(const char *msg, long long n) {
     fprintf(stderr, "FAIL: %s (n=%lld)\n", msg, n);
@@ -119,12 +121,52 @@ static void check_i32_size(long long n, int diff_portable) {
     qsort(b, (size_t)n, sizeof(int32_t), cmp_i32_desc);
     if (n > 0 && memcmp(a, b, (size_t)n * sizeof(int32_t)) != 0) fail("ttsort_int32_down", n);
 
-    uint32_t *ua = (uint32_t *)a, *ub = (uint32_t *)b;
-    for (long long i = 0; i < n; i++) ua[i] = (uint32_t)xorshift64();
+    uint32_t *ua = (uint32_t *)a, *ub = (uint32_t *)b, *uc = (uint32_t *)c;
+    for (long long i = 0; i < n; i++) {
+        uint64_t r = xorshift64();
+        if (i == 0 && n > 4) ua[i] = 0u;
+        else if (i == 1 && n > 4) ua[i] = 0x7FFFFFFFu;
+        else if (i == 2 && n > 4) ua[i] = 0x80000000u;
+        else if (i == 3 && n > 4) ua[i] = UINT32_MAX;
+        else ua[i] = (uint32_t)r;
+    }
     memcpy(ub, ua, (size_t)n * sizeof(uint32_t));
+    memcpy(uc, ua, (size_t)n * sizeof(uint32_t));
     ttsort_uint32(ua, n);
     qsort(ub, (size_t)n, sizeof(uint32_t), cmp_u32_asc);
     if (n > 0 && memcmp(ua, ub, (size_t)n * sizeof(uint32_t)) != 0) fail("ttsort_uint32", n);
+    if (diff_portable) {
+#ifndef TTSORT_SHARED
+        ttsort_portable_uint32(uc, n);
+        if (n > 0 && memcmp(ua, uc, (size_t)n * sizeof(uint32_t)) != 0) fail("portable diff u32", n);
+#if defined(TTSORT_ENABLE_AVX2) && defined(TTSORT_ENABLE_AVX512)
+        if (strcmp(ttsort_backend_name(), "avx512") == 0) {
+            for (long long i = 0; i < n; i++) uc[i] = (uint32_t)xorshift64();
+            memcpy(ub, uc, (size_t)n * sizeof(uint32_t));
+            ttsort_avx2_uint32(uc, n);
+            qsort(ub, (size_t)n, sizeof(uint32_t), cmp_u32_asc);
+            if (n > 0 && memcmp(uc, ub, (size_t)n * sizeof(uint32_t)) != 0) fail("avx2 direct u32", n);
+        }
+#endif
+#if defined(TTSORT_ENABLE_SSE42)
+        if (strcmp(ttsort_backend_name(), "avx512") == 0 ||
+            strcmp(ttsort_backend_name(), "avx2") == 0) {
+            for (long long i = 0; i < n; i++) uc[i] = (uint32_t)xorshift64();
+            memcpy(ub, uc, (size_t)n * sizeof(uint32_t));
+            ttsort_sse42_uint32(uc, n);
+            qsort(ub, (size_t)n, sizeof(uint32_t), cmp_u32_asc);
+            if (n > 0 && memcmp(uc, ub, (size_t)n * sizeof(uint32_t)) != 0) fail("sse42 direct u32", n);
+        }
+#endif
+#endif
+    }
+
+    for (long long i = 0; i < n; i++) ua[i] = (uint32_t)xorshift64();
+    if (n > 4) { ua[0] = 0u; ua[1] = 0x7FFFFFFFu; ua[2] = 0x80000000u; ua[3] = UINT32_MAX; }
+    memcpy(ub, ua, (size_t)n * sizeof(uint32_t));
+    ttsort_uint32_down(ua, n);
+    qsort(ub, (size_t)n, sizeof(uint32_t), cmp_u32_desc);
+    if (n > 0 && memcmp(ua, ub, (size_t)n * sizeof(uint32_t)) != 0) fail("ttsort_uint32_down", n);
 
     free(a); free(b); free(c);
 }
@@ -176,12 +218,52 @@ static void check_i64_size(long long n, int diff_portable) {
     qsort(b, (size_t)n, sizeof(int64_t), cmp_i64_desc);
     if (n > 0 && memcmp(a, b, (size_t)n * sizeof(int64_t)) != 0) fail("ttsort_int64_down", n);
 
-    uint64_t *ua = (uint64_t *)a, *ub = (uint64_t *)b;
-    for (long long i = 0; i < n; i++) ua[i] = xorshift64();
+    uint64_t *ua = (uint64_t *)a, *ub = (uint64_t *)b, *uc = (uint64_t *)c;
+    for (long long i = 0; i < n; i++) {
+        uint64_t r = xorshift64();
+        if (i == 0 && n > 4) ua[i] = 0ULL;
+        else if (i == 1 && n > 4) ua[i] = 0x7FFFFFFFFFFFFFFFULL;
+        else if (i == 2 && n > 4) ua[i] = 0x8000000000000000ULL;
+        else if (i == 3 && n > 4) ua[i] = UINT64_MAX;
+        else ua[i] = r;
+    }
     memcpy(ub, ua, (size_t)n * sizeof(uint64_t));
+    memcpy(uc, ua, (size_t)n * sizeof(uint64_t));
     ttsort_uint64(ua, n);
     qsort(ub, (size_t)n, sizeof(uint64_t), cmp_u64_asc);
     if (n > 0 && memcmp(ua, ub, (size_t)n * sizeof(uint64_t)) != 0) fail("ttsort_uint64", n);
+    if (diff_portable) {
+#ifndef TTSORT_SHARED
+        ttsort_portable_uint64(uc, n);
+        if (n > 0 && memcmp(ua, uc, (size_t)n * sizeof(uint64_t)) != 0) fail("portable diff u64", n);
+#if defined(TTSORT_ENABLE_AVX2) && defined(TTSORT_ENABLE_AVX512)
+        if (strcmp(ttsort_backend_name(), "avx512") == 0) {
+            for (long long i = 0; i < n; i++) uc[i] = xorshift64();
+            memcpy(ub, uc, (size_t)n * sizeof(uint64_t));
+            ttsort_avx2_uint64(uc, n);
+            qsort(ub, (size_t)n, sizeof(uint64_t), cmp_u64_asc);
+            if (n > 0 && memcmp(uc, ub, (size_t)n * sizeof(uint64_t)) != 0) fail("avx2 direct u64", n);
+        }
+#endif
+#if defined(TTSORT_ENABLE_SSE42)
+        if (strcmp(ttsort_backend_name(), "avx512") == 0 ||
+            strcmp(ttsort_backend_name(), "avx2") == 0) {
+            for (long long i = 0; i < n; i++) uc[i] = xorshift64();
+            memcpy(ub, uc, (size_t)n * sizeof(uint64_t));
+            ttsort_sse42_uint64(uc, n);
+            qsort(ub, (size_t)n, sizeof(uint64_t), cmp_u64_asc);
+            if (n > 0 && memcmp(uc, ub, (size_t)n * sizeof(uint64_t)) != 0) fail("sse42 direct u64", n);
+        }
+#endif
+#endif
+    }
+
+    for (long long i = 0; i < n; i++) ua[i] = xorshift64();
+    if (n > 4) { ua[0] = 0ULL; ua[1] = 0x7FFFFFFFFFFFFFFFULL; ua[2] = 0x8000000000000000ULL; ua[3] = UINT64_MAX; }
+    memcpy(ub, ua, (size_t)n * sizeof(uint64_t));
+    ttsort_uint64_down(ua, n);
+    qsort(ub, (size_t)n, sizeof(uint64_t), cmp_u64_desc);
+    if (n > 0 && memcmp(ua, ub, (size_t)n * sizeof(uint64_t)) != 0) fail("ttsort_uint64_down", n);
 
     free(a); free(b); free(c);
 }
@@ -748,7 +830,7 @@ static void check_int16_and_int128(void) {
     if (ttsort_uint16_select(NULL, 0, 0) != 0u || ttsort_uint16_median(NULL, 0) != 0u)
         fail("uint16 empty select/median", 0);
 
-    long long sizes16[] = { 0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 127, 128, 255, 256, 257, 512, 761, 768, 1024, 2048, 4096, 32768 };
+    long long sizes16[] = { 0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 127, 128, 192, 255, 256, 257, 384, 512, 513, 761, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 16384, 32768 };
     for (size_t si = 0; si < sizeof(sizes16) / sizeof(sizes16[0]); si++) {
         long long n = sizes16[si];
         size_t sz = (size_t)(n > 0 ? n : 1);
@@ -1829,9 +1911,9 @@ static void check_all_backends_direct(void) {
 #ifdef TTSORT_ENABLE_AVX2
     if (strcmp(ttsort_backend_name(), "avx2") == 0 || strcmp(ttsort_backend_name(), "avx512") == 0) {
         /* Exercise both Intel (XOR) and AMD (vblendvpd) AVX2 int64 engines on every AVX2 host. */
-        const long long ns[] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65,
-                                 96, 100, 128, 135, 192, 200, 256, 260, 263, 300, 512, 761, 775,
-                                 1024, 2048, 4096, 8192, 16384 };
+        const long long ns[] = { 0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65,
+                                 96, 100, 128, 135, 192, 200, 256, 260, 263, 300, 360, 384, 512, 761, 768, 775,
+                                 1024, 1450, 1536, 2048, 2500, 3072, 4096, 6144, 8192, 10000, 16384, 32768 };
         for (size_t si = 0; si < sizeof(ns) / sizeof(ns[0]); si++) {
             long long n = ns[si];
             size_t cnt = (size_t)(n > 0 ? n : 1);
