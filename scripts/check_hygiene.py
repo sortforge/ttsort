@@ -59,13 +59,33 @@ def parse_header_exports(errors: list[str]) -> set[str]:
 
 
 def check_inc_macros(errors: list[str]) -> None:
-    for p in sorted((ROOT / "src").glob("*.inc")):
-        txt = p.read_text()
+    src_dir = ROOT / "src"
+    inc_texts = {p.name: p.read_text() for p in sorted(src_dir.glob("*.inc"))}
+    inc_undefs = {
+        name: set(re.findall(r"^\s*#undef\s+([A-Z0-9_]+)", txt, re.M))
+        for name, txt in inc_texts.items()
+    }
+    inc_children = {
+        name: re.findall(r'^\s*#include\s+"([^"]+\.inc)"', txt, re.M)
+        for name, txt in inc_texts.items()
+    }
+
+    def all_undefs(name: str, seen: set[str] | None = None) -> set[str]:
+        if seen is None:
+            seen = set()
+        if name in seen or name not in inc_undefs:
+            return set()
+        seen.add(name)
+        out = set(inc_undefs[name])
+        for child in inc_children.get(name, ()):
+            out |= all_undefs(child, seen)
+        return out
+
+    for name, txt in inc_texts.items():
         defs = set(re.findall(r"^\s*#define\s+([A-Z0-9_]+)", txt, re.M))
-        undefs = set(re.findall(r"^\s*#undef\s+([A-Z0-9_]+)", txt, re.M))
-        leaked = sorted(defs - undefs)
+        leaked = sorted(defs - all_undefs(name))
         if leaked:
-            errors.append(f"{p.relative_to(ROOT)}: leaked macros {leaked}")
+            errors.append(f"src/{name}: leaked macros {leaked}")
 
 
 def check_docs(errors: list[str]) -> None:

@@ -25,18 +25,22 @@
 #define TTSORT_NOINLINE __attribute__((noinline, noclone))
 #define TTSORT_ALIGN64  __attribute__((aligned(64)))
 #define TTSORT_INTERNAL __attribute__((visibility("hidden")))
+#define TTSORT_UNUSED   __attribute__((unused))
 #elif defined(__clang__)
 #define TTSORT_NOINLINE __attribute__((noinline))
 #define TTSORT_ALIGN64  __attribute__((aligned(64)))
 #define TTSORT_INTERNAL __attribute__((visibility("hidden")))
+#define TTSORT_UNUSED   __attribute__((unused))
 #elif defined(_MSC_VER)
 #define TTSORT_NOINLINE __declspec(noinline)
 #define TTSORT_ALIGN64  __declspec(align(64))
 #define TTSORT_INTERNAL
+#define TTSORT_UNUSED
 #else
 #define TTSORT_NOINLINE
 #define TTSORT_ALIGN64
 #define TTSORT_INTERNAL
+#define TTSORT_UNUSED
 #endif
 
 #if defined(__clang__)
@@ -114,6 +118,12 @@ static inline int ttsort_ctz64(uint64_t v) {
     while (c < 63 && ((v >> c) & 1ULL) == 0ULL) c++;
     return c;
 #endif
+}
+
+static inline int ttsort_is_3pow2(long long n) {
+    if (n <= 0) return 0;
+    uint64_t u = (uint64_t)n;
+    return (u >> ttsort_ctz64(u)) == 3ULL;
 }
 
 static inline uint32_t ttsort_ct_norm_mark(uint8_t m) {
@@ -342,6 +352,60 @@ static inline void ttsort_ct_minmax64(int64_t *pa, int64_t *pb) {
 #endif
 }
 
+static inline void ttsort_ct_minmax_u32(uint32_t *pa, uint32_t *pb) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    uint32_t a = *pa, b = *pb, t = a;
+    __asm__("cmp %2, %0\n\tcmova %2, %0\n\tcmova %1, %2"
+            : "+r"(a), "+r"(t), "+r"(b)
+            :
+            : "cc");
+    *pa = a;
+    *pb = b;
+#elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+    uint32_t a = *pa, b = *pb, lo, hi;
+    __asm__("cmp %w2, %w3\n\tcsel %w0, %w2, %w3, ls\n\tcsel %w1, %w3, %w2, ls"
+            : "=&r"(lo), "=&r"(hi)
+            : "r"(a), "r"(b)
+            : "cc");
+    *pa = lo;
+    *pb = hi;
+#else
+    uint32_t ua = *pa, ub = *pb;
+    uint32_t borrow = (uint32_t)(((uint64_t)ub - (uint64_t)ua) >> 63);
+    uint32_t mask = (0u - borrow) ^ ttsort_optblocker_32;
+    uint32_t sw = (ua ^ ub) & mask;
+    *pa = ua ^ sw;
+    *pb = ub ^ sw;
+#endif
+}
+
+static inline void ttsort_ct_minmax_u64(uint64_t *pa, uint64_t *pb) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    uint64_t a = *pa, b = *pb, t = a;
+    __asm__("cmp %2, %0\n\tcmova %2, %0\n\tcmova %1, %2"
+            : "+r"(a), "+r"(t), "+r"(b)
+            :
+            : "cc");
+    *pa = a;
+    *pb = b;
+#elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+    uint64_t a = *pa, b = *pb, lo, hi;
+    __asm__("cmp %2, %3\n\tcsel %0, %2, %3, ls\n\tcsel %1, %3, %2, ls"
+            : "=&r"(lo), "=&r"(hi)
+            : "r"(a), "r"(b)
+            : "cc");
+    *pa = lo;
+    *pb = hi;
+#else
+    uint64_t ua = *pa, ub = *pb;
+    uint64_t borrow = ttsort_ct_lt_u64(ub, ua);
+    uint64_t mask = (0ULL - borrow) ^ ttsort_optblocker_64;
+    uint64_t sw = (ua ^ ub) & mask;
+    *pa = ua ^ sw;
+    *pb = ub ^ sw;
+#endif
+}
+
 static inline void ttsort_flip_f32_scalar(float *x, long long start, long long n) {
     TTSORT_NOVEC
     for (long long i = start; i < n; i++) {
@@ -395,6 +459,8 @@ static inline void NAME(TY *x, long long n) { \
 
 TTSORT_DEF_SMALL(ttsort_sort_small32, int32_t, ttsort_ct_minmax32)
 TTSORT_DEF_SMALL(ttsort_sort_small64, int64_t, ttsort_ct_minmax64)
+TTSORT_DEF_SMALL(ttsort_sort_small_u32, uint32_t, ttsort_ct_minmax_u32)
+TTSORT_DEF_SMALL(ttsort_sort_small_u64, uint64_t, ttsort_ct_minmax_u64)
 #undef TTSORT_DEF_SMALL
 
 #define TTSORT_DECL_CORE(B) \

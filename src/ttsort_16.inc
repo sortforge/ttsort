@@ -506,10 +506,14 @@ TTSORT_NOINLINE static void S16_FN(s16_v_any)(int16_t *x, long long q, long long
 TTSORT_NOINLINE static void S16_FN(s16_v_pow2)(int16_t *x, long long n, int down) {
     long long W = S16_LANES;
     if (n <= 1) return;
+#ifdef S16_V_POW2_HOOK
+    if (S16_V_POW2_HOOK(x, n, down)) return;
+#endif
     if (n < W) {
         S16_FN(s16_v_pow2_scalar)(x, n, down);
         return;
     }
+#ifndef S16_V_POW2_HOOK
     long long len = n;
     while (len >= 4 * W) {
         long long p = len >> 2;
@@ -548,6 +552,7 @@ TTSORT_NOINLINE static void S16_FN(s16_v_pow2)(int16_t *x, long long n, int down
             S16_ST(x + b + W, v1);
         }
     }
+#endif
     for (long long b = 0; b < n; b += W) {
         S16_VEC v0 = S16_LD(x + b);
         S16_FN(s16_v_lane)(&v0, down);
@@ -580,6 +585,9 @@ TTSORT_NOINLINE static void S16_FN(s16_sort_pow2)(int16_t *x, long long n, int d
     }
     long long bi = 0;
     for (long long b = 0; b < n; b += W, bi++) {
+#if S16_BACKEND == 7 || S16_BACKEND == 8
+        S16_HIDE_COND(b);
+#endif
         S16_VEC v0 = S16_LD(x + b);
         S16_FN(s16_sort_lane)(&v0, (n == W) ? down : (int)(bi & 1LL));
         S16_ST(x + b, v0);
@@ -622,6 +630,12 @@ TTSORT_NOINLINE static void S16_FN(s16_v_any)(int16_t *x, long long q, long long
 
 static void S16_FN(s16_sort_any)(int16_t *x, long long n) {
     if (n <= 1) return;
+#ifdef S16_VPM_SORT_3POW2_HOOK
+    if (ttsort_is_3pow2(n) && S16_VPM_SORT_3POW2_HOOK(x, n, 0)) return;
+#endif
+#ifdef S16_VPM_SORT_PAD_HOOK
+    if ((n & (n - 1)) && S16_VPM_SORT_PAD_HOOK(x, n)) return;
+#endif
     uint64_t rem = (uint64_t)n;
     long long suffix = 0;
     while (rem > 0) {
@@ -681,8 +695,17 @@ void S16_FN(uint16_down)(uint16_t *x, long long n) {
 #ifdef S16_ST
 #undef S16_ST
 #endif
+#ifdef S16_V_POW2_HOOK
+#undef S16_V_POW2_HOOK
+#endif
 #ifdef S16_VPM_SORT_POW2_HOOK
 #undef S16_VPM_SORT_POW2_HOOK
+#endif
+#ifdef S16_VPM_SORT_3POW2_HOOK
+#undef S16_VPM_SORT_3POW2_HOOK
+#endif
+#ifdef S16_VPM_SORT_PAD_HOOK
+#undef S16_VPM_SORT_PAD_HOOK
 #endif
 #undef S16_PFX
 #undef S16_BACKEND
