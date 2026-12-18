@@ -38,8 +38,8 @@ ALLOWED_DEAD_BY_TU: dict[str, set[str]] = {
     "dispatch": {"ttsort_init_int32", "ttsort_init_int64"},
     # Small-N helpers delegated to AVX2 when TTSORT_ENABLE_AVX2 is set + unused M==8 helpers.
     "avx512": {
-        "tt256_sort_8_reg", "tt512_32_sort_8to16", "ttsort_sort_small32",
-        "tt512_32_vmerge_8", "tt512_64_vmerge_8", "tt512_u64_vmerge_8",
+        "tt512_32_sort_8_reg", "tt512_32_sort_8to16", "ttsort_sort_small32",
+        "tt512_32_vmerge_8", "tt512_u32_vmerge_8", "tt512_64_vmerge_8", "tt512_u64_vmerge_8",
         "tt512_64_vmerge8_transpose_ip", "tt512_u64_vmerge8_transpose_ip",
     },
 }

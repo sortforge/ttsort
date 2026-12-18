@@ -22,6 +22,7 @@ static inline void A532_FN(tail_store)(A512_32_TY *ptr, long long rem, __m512i v
     _mm512_mask_storeu_epi32(ptr, tt512_mask16(rem), v);
 }
 
+#if !defined(TTSORT_ENABLE_AVX2) || !defined(A512_32_NATIVE_UINT)
 static inline __m256i A532_FN(V_8_reg)(__m256i v) {
     __m256i p = _mm256_permute2x128_si256(v, v, 0x01);
     v = A512_32_MMAX256(A512_32_MIN256(v, p), 0xF0u, v, p);
@@ -46,6 +47,7 @@ static inline __m256i A532_FN(sort_8_reg)(__m256i v) {
     p = _mm256_shuffle_epi32(v, 0xB1);
     return A512_32_MMAX256(A512_32_MIN256(v, p), 0xAAu, v, p);
 }
+#endif
 
 static inline __m512i A532_FN(V_16_reg)(__m512i v) {
     __m512i p = _mm512_shuffle_i32x4(v, v, 0x4E);
@@ -58,6 +60,7 @@ static inline __m512i A532_FN(V_16_reg)(__m512i v) {
     return A512_32_MMAX(A512_32_MIN(v, p), 0xAAAAu, v, p);
 }
 
+#if !defined(TTSORT_ENABLE_AVX2) || !defined(A512_32_NATIVE_UINT)
 static inline __m512i A532_FN(sort_16_reg)(__m512i v) {
     const __m512i p3 = _mm512_setr_epi32(7,6,5,4,3,2,1,0,15,14,13,12,11,10,9,8);
     __m512i p = _mm512_shuffle_epi32(v, (_MM_PERM_ENUM)0x4E);
@@ -81,6 +84,7 @@ static inline __m512i A532_FN(sort_16_reg)(__m512i v) {
     p = _mm512_shuffle_epi32(v, (_MM_PERM_ENUM)0xB1);
     return A512_32_MMAX(A512_32_MIN(v, p), 0xAAAAu, v, p);
 }
+#endif
 
 #define VPM_PFX               A512_32_PFX
 #define VPM_TY                A512_32_TY
@@ -91,6 +95,7 @@ static inline __m512i A532_FN(sort_16_reg)(__m512i v) {
 #define VPM_REV               tt512_rev16_i32
 #define VPM_LANES             16
 #define VPM_EMIT_3X           1
+#define VPM_NO_VM2_12         1
 #define VPM_REGS_32           1
 #define VPM_ENABLE_BLOCKED_F4 1
 #include "ttsort_vpm.inc"
@@ -153,6 +158,7 @@ static inline void A532_FN(lane_perm)(__m512i *vk, __m512i *vm, __m512i perm, __
     *vk = nk; *vm = nm;
 }
 
+#if !defined(TTSORT_ENABLE_AVX2) || !defined(A512_32_NATIVE_UINT)
 TTSORT_NOINLINE static void A532_FN(sort_8to16)(A512_32_TY *x, long long n) {
     const __m256i rev8 = _mm256_setr_epi32(7, 6, 5, 4, 3, 2, 1, 0);
     __mmask8 m1 = tt512_mask8(n - 8);
@@ -190,6 +196,7 @@ TTSORT_NOINLINE static void A532_FN(sort_32)(A512_32_TY *x, int down) {
         STORE512(x + 0, _mm512_permutexvar_epi32(tt_fidx_dn, v1)); STORE512(x + 16, _mm512_permutexvar_epi32(tt_fidx_dn, v0));
     }
 }
+#endif
 
 #if !defined(TTSORT_ENABLE_AVX2)
 TTSORT_NOINLINE static void A532_FN(sort_16to32)(A512_32_TY *x, long long n) {
@@ -980,11 +987,18 @@ TTSORT_NOINLINE static void A532_FN(vpm_leaf_l1_3x)(A512_32_TY *x, long long n, 
 }
 #endif
 #ifndef TTSORT_NO_MALLOC
-TTSORT_NOINLINE static void A532_FN(vpm_leaf_l2)(A512_32_TY *x, long long n, int down) {
+TTSORT_NOINLINE static int A532_FN(vpm_leaf_l2)(A512_32_TY *x, long long n, int down) {
     A512_32_TY *tmp = (A512_32_TY *)ttsort_alloc(n, sizeof(A512_32_TY));
-    if (!tmp) { A532_FN(vpm_finish)(x, NULL, n >> 4, down); return; }
+    if (!tmp) {
+#if TT512_INPLACE_MAX_M < 16384
+        if (n > (TT512_INPLACE_MAX_M * 16LL)) return 0;
+#endif
+        A532_FN(vpm_finish)(x, NULL, n >> 4, down);
+        return 1;
+    }
     A532_FN(vpm_finish)(x, tmp, n >> 4, down);
     ttsort_free_zero(tmp, (size_t)n * sizeof(A512_32_TY));
+    return 1;
 }
 TTSORT_NOINLINE static int A532_FN(vpm_leaf_l2_3x)(A512_32_TY *x, long long n, int down) {
     A512_32_TY *tmp = (A512_32_TY *)ttsort_alloc(n, sizeof(A512_32_TY));
@@ -1092,11 +1106,13 @@ TTSORT_NOINLINE static void A532_FN(V_pow2)(A512_32_TY *x, long long n, int down
 
 TTSORT_NOINLINE static void A532_FN(sort_pow2)(A512_32_TY *x, long long n, int down) {
     if (n <= 1) return;
+#if !defined(TTSORT_ENABLE_AVX2) || !defined(A512_32_NATIVE_UINT)
     if (n == 2)   { if (!down) A532_SMM(x[0], x[1]); else A532_SMM(x[1], x[0]); return; }
     if (n == 4)   { A512_32_SORT_SMALL(x, 4); if (down) A532_FN(reverse)(x, 4); return; }
     if (n == 8)   { A532_FN(sort_8to16)(x, 8); if (down) A532_FN(reverse)(x, 8); return; }
     if (n == 16)  { __m512i v = A532_FN(sort_16_reg)(LOAD512(x)); if (down) v = tt512_rev16_i32(v); STORE512(x, v); return; }
     if (n == 32)  { A532_FN(sort_32)(x, down); return; }
+#endif
     if (n == 64)  { A532_FN(sort_64)(x, down); return; }
     if (n == 128) { A532_FN(sort_128)(x, down); return; }
     if (n == 256) { A532_FN(sort_256)(x, down); return; }
@@ -1114,7 +1130,7 @@ TTSORT_NOINLINE static void A532_FN(sort_pow2)(A512_32_TY *x, long long n, int d
     if (n <= 8192) { A532_FN(vpm_leaf_l1)(x, n, down); return; }
 #endif
 #ifndef TTSORT_NO_MALLOC
-    if (n <= 262144) { A532_FN(vpm_leaf_l2)(x, n, down); return; }
+    if (n <= 262144 && A532_FN(vpm_leaf_l2)(x, n, down)) return;
 #else
     if (n <= (TT512_INPLACE_MAX_M * 16LL)) { A532_FN(vpm_finish)(x, NULL, n >> 4, down); return; }
 #endif
@@ -1201,10 +1217,12 @@ void A532_PUB_SORT(A512_32_TY *x, long long n) {
 #endif
     if (!(n & (n - 1))) {
         switch (n) {
+#if !defined(TTSORT_ENABLE_AVX2)
             case 2: case 4: A512_32_SORT_SMALL(x, n); return;
             case 8:   _mm256_storeu_si256((__m256i *)x, A532_FN(sort_8_reg)(_mm256_loadu_si256((const __m256i *)x))); return;
             case 16:  STORE512(x, A532_FN(sort_16_reg)(LOAD512(x))); return;
             case 32:  A532_FN(sort_32)(x, 0); return;
+#endif
             case 64:  A532_FN(sort_64)(x, 0); return;
             case 128: A532_FN(sort_128)(x, 0); return;
             case 256: A532_FN(sort_256)(x, 0); return;
@@ -1237,7 +1255,9 @@ void A532_PUB_SORT(A512_32_TY *x, long long n) {
 #undef A532_FN
 #undef A532_PUB_SORT
 #undef A532_SMM
+#ifdef A532_SORT32_CORE
 #undef A532_SORT32_CORE
+#endif
 #undef A532_SORT64_CORE
 #undef A532_VMERGE8_REG
 #undef A532_SORT128_CORE

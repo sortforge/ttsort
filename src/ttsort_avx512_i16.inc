@@ -385,18 +385,6 @@ static void tt512_16_vmerge_transpose_out(int16_t *tmp, int16_t *out, long long 
     for (int i = 0; i < 8; i++) tt512_16_vmerge_transpose_out(tmp + p * i, out, P, M_tot, rb + P * i, down);
 }
 
-#define DEF_TT512_16_R_1ST2(NAME, LFN) \
-TTSORT_NOINLINE static void NAME(int16_t *src, int16_t *dst, long long M) { \
-    long long H = M >> 1, h = H * 32; \
-    for (long long i = 0; i < (H >> 1); i++) { \
-        long long o1 = i * 32, o2 = (H - 1 - i) * 32; \
-        __m512i a0 = TT512_16_LOAD(src + o1), b1 = TT512_16_LOAD(src + h + o2); LFN(&a0, &b1); \
-        __m512i b0 = TT512_16_LOAD(src + o2), a1 = TT512_16_LOAD(src + h + o1); LFN(&b0, &a1); \
-        TT512_16_MINMAX(a0, a1); TT512_16_MINMAX(b0, b1); \
-        TT512_16_STORE(dst + o1, a0); TT512_16_STORE(dst + h + o1, a1); \
-        TT512_16_STORE(dst + o2, b0); TT512_16_STORE(dst + h + o2, b1); \
-    } \
-}
 #define DEF_TT512_16_R_2ST4(NAME, LFN) \
 TTSORT_NOINLINE static void NAME(int16_t *src, int16_t *dst, long long M) { \
     long long Q = M >> 2, q = Q * 32; \
@@ -412,17 +400,11 @@ TTSORT_NOINLINE static void NAME(int16_t *src, int16_t *dst, long long M) { \
         TT512_16_STORE(dst + 0*q + o2, b0); TT512_16_STORE(dst + 1*q + o2, b1); TT512_16_STORE(dst + 2*q + o2, b2); TT512_16_STORE(dst + 3*q + o2, b3); \
     } \
 }
-DEF_TT512_16_R_1ST2(tt512_16_r1_1st2,  tt512_16_lane_r1)
-DEF_TT512_16_R_1ST2(tt512_16_r2_1st2,  tt512_16_lane_r2)
-DEF_TT512_16_R_1ST2(tt512_16_r4_1st2,  tt512_16_lane_r4)
-DEF_TT512_16_R_1ST2(tt512_16_r8_1st2,  tt512_16_lane_r8)
-DEF_TT512_16_R_1ST2(tt512_16_r16_1st2, tt512_16_lane_r16)
 DEF_TT512_16_R_2ST4(tt512_16_r1_2st4,  tt512_16_lane_r1)
 DEF_TT512_16_R_2ST4(tt512_16_r2_2st4,  tt512_16_lane_r2)
 DEF_TT512_16_R_2ST4(tt512_16_r4_2st4,  tt512_16_lane_r4)
 DEF_TT512_16_R_2ST4(tt512_16_r8_2st4,  tt512_16_lane_r8)
 DEF_TT512_16_R_2ST4(tt512_16_r16_2st4, tt512_16_lane_r16)
-#undef DEF_TT512_16_R_1ST2
 #undef DEF_TT512_16_R_2ST4
 
 /* Fused cross-lane + 3-way cyclic bitonic split (M = 3*R, 6 ZMMs, 0 spills). */
@@ -485,50 +467,6 @@ DEF_TT512_16_R_ST6(tt512_16_r16_st6, tt512_16_lane_r16)
 
 TTSORT_NOINLINE static void tt512_16_vpm_finish_buf(int16_t *x, int16_t *tmp, long long M, int down) {
     tt512_16_vpm_vsort(x, M);
-    if (M == 8) {
-        for (int k = 0; k < 4; k++) {
-            __m512i vk = TT512_16_LOAD(x + 32*k), vm = TT512_16_LOAD(x + 32*(7 - k));
-            tt512_16_lane_r1(&vk, &vm);
-            TT512_16_STORE(x + 32*k, vk); TT512_16_STORE(x + 32*(7 - k), vm);
-        }
-        tt512_16_vmerge_8(x);
-        for (int k = 0; k < 4; k++) {
-            __m512i vk = TT512_16_LOAD(x + 32*k), vm = TT512_16_LOAD(x + 32*(7 - k));
-            tt512_16_lane_r2(&vk, &vm);
-            TT512_16_STORE(x + 32*k, vk); TT512_16_STORE(x + 32*(7 - k), vm);
-        }
-        tt512_16_vmerge_8(x);
-        for (int k = 0; k < 4; k++) {
-            __m512i vk = TT512_16_LOAD(x + 32*k), vm = TT512_16_LOAD(x + 32*(7 - k));
-            tt512_16_lane_r4(&vk, &vm);
-            TT512_16_STORE(x + 32*k, vk); TT512_16_STORE(x + 32*(7 - k), vm);
-        }
-        tt512_16_vmerge_8(x);
-        for (int k = 0; k < 4; k++) {
-            __m512i vk = TT512_16_LOAD(x + 32*k), vm = TT512_16_LOAD(x + 32*(7 - k));
-            tt512_16_lane_r8(&vk, &vm);
-            TT512_16_STORE(x + 32*k, vk); TT512_16_STORE(x + 32*(7 - k), vm);
-        }
-        tt512_16_vmerge_8(x);
-        for (int k = 0; k < 4; k++) {
-            __m512i vk = TT512_16_LOAD(x + 32*k), vm = TT512_16_LOAD(x + 32*(7 - k));
-            tt512_16_lane_r16(&vk, &vm);
-            TT512_16_STORE(tmp + 32*k, vk); TT512_16_STORE(tmp + 32*(7 - k), vm);
-        }
-        tt512_16_vmerge8_transpose_out(tmp, x, 8, 0, down);
-        return;
-    }
-    if (M == 16) {
-        long long H = 8, h = 256;
-        tt512_16_r1_1st2(x, x, 16);  tt512_16_vmerge_8(x); tt512_16_vmerge_8(x + h);
-        tt512_16_r2_1st2(x, x, 16);  tt512_16_vmerge_8(x); tt512_16_vmerge_8(x + h);
-        tt512_16_r4_1st2(x, x, 16);  tt512_16_vmerge_8(x); tt512_16_vmerge_8(x + h);
-        tt512_16_r8_1st2(x, x, 16);  tt512_16_vmerge_8(x); tt512_16_vmerge_8(x + h);
-        tt512_16_r16_1st2(x, tmp, 16);
-        tt512_16_vmerge8_transpose_out(tmp,     x, 16, 0, down);
-        tt512_16_vmerge8_transpose_out(tmp + h, x, 16, H, down);
-        return;
-    }
     long long Q = M >> 2, q = Q * 32;
     tt512_16_r1_2st4(x, x, M);  for (int i = 0; i < 4; i++) tt512_16_vmerge_up(x + i * q, Q);
     tt512_16_r2_2st4(x, x, M);  for (int i = 0; i < 4; i++) tt512_16_vmerge_up(x + i * q, Q);
