@@ -4,7 +4,7 @@ Benchmark harnesses live in this directory and write JSON to [bench/results](res
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/backends-dark.svg">
-  <img alt="ttsort v0.2.0 speedups across SIMD architectures" src="../assets/backends-light.svg" width="100%">
+  <img alt="ttsort speedups across SIMD architectures" src="../assets/backends-light.svg" width="100%">
 </picture>
 
 ## Running

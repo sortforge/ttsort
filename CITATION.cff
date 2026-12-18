@@ -2,8 +2,8 @@ cff-version: 1.2.0
 title: "ttsort: Constant-time SIMD sorting, selection, and compaction"
 message: "If you use ttsort in academic work or benchmarks, please cite it as below."
 type: software
-version: 0.2.0
-date-released: 2026-12-16
+version: 0.3.0
+date-released: 2026-12-19
 license:
   - MIT
   - Apache-2.0

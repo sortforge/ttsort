@@ -1,5 +1,5 @@
 /*
- * ttsort.h - Constant-time SIMD sorting, selection, and compaction (v0.2.0).
+ * ttsort.h - Constant-time SIMD sorting, selection, and compaction (v0.3.0).
  * https://github.com/sortforge/ttsort
  */
 #ifndef TTSORT_H
@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #define TTSORT_VERSION_MAJOR 0
-#define TTSORT_VERSION_MINOR 2
+#define TTSORT_VERSION_MINOR 3
 #define TTSORT_VERSION_PATCH 0
 
 #ifndef TTSORT_API
