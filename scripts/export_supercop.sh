@@ -60,17 +60,49 @@ emit_impl_16() {
 #define S16_VPM_SORT_3POW2_HOOK tt512_16_vpm_sort_3pow2
 #define S16_VPM_SORT_PAD_HOOK   tt512_16_vpm_sort_pad
 #endif'
+    elif [ "$backend" = "neon" ]; then
+        cp "$ROOT/src/ttsort_vpm.inc" "$dir/ttsort_vpm.inc"
+        cp "$ROOT/src/ttsort_vec128_i16.inc" "$dir/ttsort_vec128_i16.inc"
+        vpm_inc='#define V128_I16_BACKEND 4
+#include "ttsort_vec128_i16.inc"'
+        vpm_hook='#if TTSORT_MAX_STACK_BYTES >= 2048
+#define S16_V_POW2_HOOK         ttn16_V_pow2_hook
+#define S16_VPM_SORT_POW2_HOOK  ttn16_vpm_sort_pow2
+#define S16_VPM_SORT_3POW2_HOOK ttn16_vpm_sort_3pow2
+#define S16_VPM_SORT_PAD_HOOK   ttn16_vpm_sort_pad
+#endif'
+    elif [ "$backend" = "sse42" ]; then
+        cp "$ROOT/src/ttsort_vpm.inc" "$dir/ttsort_vpm.inc"
+        cp "$ROOT/src/ttsort_vec128_i16.inc" "$dir/ttsort_vec128_i16.inc"
+        vpm_inc='#define V128_I16_BACKEND 5
+#include "ttsort_vec128_i16.inc"'
+        vpm_hook='#if TTSORT_MAX_STACK_BYTES >= 2048
+#define S16_V_POW2_HOOK         tts16_V_pow2_hook
+#define S16_VPM_SORT_POW2_HOOK  tts16_vpm_sort_pow2
+#define S16_VPM_SORT_3POW2_HOOK tts16_vpm_sort_3pow2
+#define S16_VPM_SORT_PAD_HOOK   tts16_vpm_sort_pad
+#endif'
     fi
 
     local fb_hdr="" fb_ns="" fb_inc="" fb_call="ttsort_${backend}_int16((int16_t *)array, n);"
     if [ "$backend" = "sve" ]; then
+        cp "$ROOT/src/ttsort_vpm.inc" "$dir/ttsort_vpm.inc"
+        cp "$ROOT/src/ttsort_vec128_i16.inc" "$dir/ttsort_vec128_i16.inc"
         fb_hdr="#include <arm_neon.h>"
         fb_ns="#define ttsort_neon_int16       CRYPTO_NAMESPACE(neon_int16)
 #define ttsort_neon_int16_down  CRYPTO_NAMESPACE(neon_int16_down)
 #define ttsort_neon_uint16      CRYPTO_NAMESPACE(neon_uint16)
 #define ttsort_neon_uint16_down CRYPTO_NAMESPACE(neon_uint16_down)"
-        fb_inc="#define S16_PFX neon
+        fb_inc="#define V128_I16_BACKEND 4
+#include \"ttsort_vec128_i16.inc\"
+#define S16_PFX neon
 #define S16_BACKEND 4
+#if TTSORT_MAX_STACK_BYTES >= 2048
+#define S16_V_POW2_HOOK         ttn16_V_pow2_hook
+#define S16_VPM_SORT_POW2_HOOK  ttn16_vpm_sort_pow2
+#define S16_VPM_SORT_3POW2_HOOK ttn16_vpm_sort_3pow2
+#define S16_VPM_SORT_PAD_HOOK   ttn16_vpm_sort_pad
+#endif
 #include \"ttsort_16.inc\"
 
 static int ttsort_sc_sve_use_sve16(void) {
@@ -156,6 +188,11 @@ emit_impl() {
     cp "$ROOT/src/ttsort_pub_sort.inc" "$dir/ttsort_pub_sort.inc"
     if [ "$backend" = "neon" ] || [ "$backend" = "sse42" ]; then
         cp "$ROOT/src/ttsort_vec128.inc" "$dir/ttsort_vec128.inc"
+        if [ "$bytes" = "4" ]; then
+            cp "$ROOT/src/ttsort_vec128_32.inc" "$dir/ttsort_vec128_32.inc"
+        else
+            cp "$ROOT/src/ttsort_vec128_64.inc" "$dir/ttsort_vec128_64.inc"
+        fi
     elif [ "$backend" = "avx2" ]; then
         if [ "$bytes" = "4" ]; then
             cp "$ROOT/src/ttsort_avx2_32.inc" "$dir/ttsort_avx2_32.inc"
@@ -181,6 +218,11 @@ emit_impl() {
     if [ "$backend" = "sve" ]; then
         cp "$ROOT/src/ttsort_neon.c" "$dir/ttsort_neon.inc"
         cp "$ROOT/src/ttsort_vec128.inc" "$dir/ttsort_vec128.inc"
+        if [ "$bytes" = "4" ]; then
+            cp "$ROOT/src/ttsort_vec128_32.inc" "$dir/ttsort_vec128_32.inc"
+        else
+            cp "$ROOT/src/ttsort_vec128_64.inc" "$dir/ttsort_vec128_64.inc"
+        fi
         local neon_defs="#define ttsort_neon_int32             CRYPTO_NAMESPACE(neon_int32)
 #define ttsort_neon_int32_down        CRYPTO_NAMESPACE(neon_int32_down)
 #define ttsort_neon_uint32            CRYPTO_NAMESPACE(neon_uint32)
@@ -212,6 +254,7 @@ ${guard}
 #define CRYPTO_NAMESPACE(s) ttsort_sc_${prim}_${impl}_##s
 #endif
 #define TTSORT_SUPERCOP_ONLY 1
+#define TTSORT_SUPERCOP_${prim_upper}_ONLY 1
 #define ttsort_optblocker_32 CRYPTO_NAMESPACE(ob32)
 #define ttsort_optblocker_64 CRYPTO_NAMESPACE(ob64)
 ${neon_defs}
