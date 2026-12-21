@@ -565,6 +565,15 @@ TTSORT_NOINLINE static void S16_FN(s16_sort_pow2)(int16_t *x, long long n, int d
     if (n <= 1) return;
 #ifdef S16_VPM_SORT_POW2_HOOK
     if (S16_VPM_SORT_POW2_HOOK(x, n, down)) return;
+#ifndef S16_V_POW2_HOOK
+    if (n >= 1024) {
+        long long h = n >> 1;
+        S16_FN(s16_sort_pow2)(x, h, !down);
+        S16_FN(s16_sort_pow2)(x + h, h, down);
+        S16_FN(s16_v_pow2)(x, n, down);
+        return;
+    }
+#endif
 #endif
     if (n < W) {
 #if S16_BACKEND == 3 && defined(__AVX2__)

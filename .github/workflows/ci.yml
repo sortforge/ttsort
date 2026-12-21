@@ -43,7 +43,7 @@ jobs:
             exit 0
           fi
           changed() { git diff --name-only "$BASE" HEAD -- "$@" | grep -q .; }
-          changed include/ src/ tests/ Makefile CMakeLists.txt ttsort.pc.in scripts/audit_ct_binary.py scripts/audit_perf_gates.py scripts/check_coverage.py scripts/check_hygiene.py scripts/export_supercop.sh scripts/test_supercop.py .github/workflows/ci.yml \
+          changed include/ src/ tests/ Makefile CMakeLists.txt ttsort.pc.in scripts/audit_ct_binary.py scripts/audit_perf_gates.py scripts/check_compile_matrix.py scripts/check_coverage.py scripts/check_hygiene.py scripts/export_supercop.sh scripts/test_supercop.py .github/workflows/ci.yml \
             && echo "c=true" >> "$GITHUB_OUTPUT" || echo "c=false" >> "$GITHUB_OUTPUT"
           changed include/ src/ Cargo.toml rust/ .github/workflows/ci.yml \
             && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
@@ -67,16 +67,7 @@ jobs:
       - name: Strict C99, tests, OOB, audit, no_alloc (${{ matrix.cc }})
         run: |
           wait_all() { local rc=0 p; for p in "$@"; do wait "$p" || rc=1; done; return "$rc"; }
-          STRICT="-O3 -std=c99 -fno-strict-aliasing -Wall -Wextra -Werror -Wpedantic -Wshadow -Iinclude -Isrc"
-          ${{ matrix.cc }} $STRICT -DTTSORT_ENABLE_SSE42 -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_dispatch.c & p1=$!
-          ${{ matrix.cc }} $STRICT -msse4.2 -DTTSORT_ENABLE_SSE42 -fsyntax-only src/ttsort_sse42.c & p1b=$!
-          ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -fsyntax-only src/ttsort_avx2.c & p2=$!
-          ${{ matrix.cc }} $STRICT -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_avx512.c & p3=$!
-          ${{ matrix.cc }} $STRICT -fsyntax-only src/ttsort_portable.c & p4=$!
-          ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -DTTSORT_MAX_STACK_BYTES=0 -fsyntax-only src/ttsort_avx2.c & p5=$!
-          ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -DTTSORT_NO_MALLOC -DTTSORT_MAX_STACK_BYTES=0 -fsyntax-only src/ttsort_avx2.c & p6=$!
-          ${{ matrix.cc }} $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -DTTSORT_NO_MALLOC -DTTSORT_MAX_STACK_BYTES=32768 -fsyntax-only src/ttsort_avx2.c & p7=$!
-          wait_all "$p1" "$p1b" "$p2" "$p3" "$p4" "$p5" "$p6" "$p7"
+          python3 scripts/check_compile_matrix.py --arch x86_64 --cc ${{ matrix.cc }}
 
           TARGETS="build/libttsort.a build/test_ttsort build/test_oob build/test_oom build/libttsort_noalloc.a build/test_ttsort_noalloc build/test_oob_noalloc"
           [ "${{ matrix.cc }}" = "clang" ] && TARGETS="$TARGETS build/test_san"
@@ -429,6 +420,7 @@ jobs:
           python3 scripts/audit_ct_binary.py --self-test
           if [ "${{ matrix.target }}" = "sve" ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+            python3 scripts/check_compile_matrix.py --arch aarch64 --cc aarch64-linux-gnu-gcc
             make -j$(nproc) TARGET_ARCH=aarch64 CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar build/libttsort.a build/test_ttsort build/test_oom
             OBJDUMP=aarch64-linux-gnu-objdump python3 scripts/audit_ct_binary.py build/ttsort_*.o
             for spec in \
@@ -448,6 +440,7 @@ jobs:
               --runner "qemu-aarch64 -L /usr/aarch64-linux-gnu -cpu max,sve=on,sve384=on,sve512=off"
           elif [ "${{ matrix.target }}" = "rvv" ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
+            python3 scripts/check_compile_matrix.py --arch riscv64 --cc riscv64-linux-gnu-gcc
             make -j$(nproc) TARGET_ARCH=riscv64 CC=riscv64-linux-gnu-gcc AR=riscv64-linux-gnu-ar build/libttsort.a build/test_ttsort build/test_oom
             OBJDUMP=riscv64-linux-gnu-objdump python3 scripts/audit_ct_binary.py build/ttsort_*.o
             for spec in \

@@ -40,7 +40,6 @@ ALLOWED_DEAD_BY_TU: dict[str, set[str]] = {
     "avx512": {
         "tt512_32_sort_8_reg", "tt512_32_sort_8to16", "ttsort_sort_small32",
         "tt512_32_vmerge_8", "tt512_u32_vmerge_8", "tt512_64_vmerge_8", "tt512_u64_vmerge_8",
-        "tt512_64_vmerge8_transpose_ip", "tt512_u64_vmerge8_transpose_ip",
     },
 }
 KNOWN_BACKENDS = {"avx512", "avx2", "sse42", "neon", "portable"}

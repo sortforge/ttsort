@@ -67,15 +67,18 @@ static int cmp_u64(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static int check_case(int n, int mode, uint64_t seed) {
+static int check_case(int n, int mode, int unaligned, uint64_t seed) {
+    size_t pad = (size_t)CRYPTO_BYTES * 2u;
     size_t sz = (size_t)(n > 0 ? n : 1) * CRYPTO_BYTES;
-    unsigned char *a = (unsigned char *)malloc(sz);
+    unsigned char *raw_a = (unsigned char *)malloc(sz + pad);
     unsigned char *b = (unsigned char *)malloc(sz);
-    if (!a || !b) {
-        free(a);
+    if (!raw_a || !b) {
+        free(raw_a);
         free(b);
         return 1;
     }
+    memset(raw_a, 0xA5, sz + pad);
+    unsigned char *a = raw_a + (unaligned ? (size_t)CRYPTO_BYTES : 0u);
     uint64_t s = seed;
     for (int i = 0; i < n; i++) {
         s = s * 6364136223846793005ULL + 1442695040888963407ULL;
@@ -96,16 +99,26 @@ static int check_case(int n, int mode, uint64_t seed) {
     }
     memcpy(b, a, sz);
     crypto_sort(a, n);
+    if (unaligned) {
+        for (size_t j = 0; j < (size_t)CRYPTO_BYTES; j++) {
+            if (raw_a[j] != 0xA5 || a[(size_t)n * CRYPTO_BYTES + j] != 0xA5) {
+                fprintf(stderr, "CANARY CLOBBER n=%d mode=%d\n", n, mode);
+                free(raw_a);
+                free(b);
+                return 1;
+            }
+        }
+    }
     if (n > 0) {
         qsort(b, (size_t)n, CRYPTO_BYTES, CMP_FN);
         if (memcmp(a, b, (size_t)n * CRYPTO_BYTES) != 0) {
-            fprintf(stderr, "MISMATCH n=%d mode=%d\n", n, mode);
-            free(a);
+            fprintf(stderr, "MISMATCH n=%d mode=%d unaligned=%d\n", n, mode, unaligned);
+            free(raw_a);
             free(b);
             return 1;
         }
     }
-    free(a);
+    free(raw_a);
     free(b);
     return 0;
 }
@@ -113,13 +126,18 @@ static int check_case(int n, int mode, uint64_t seed) {
 int main(void) {
     static const int ns[] = {
         0, 1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65,
-        127, 128, 129, 255, 256, 512, 761, 768, 1024, 1536, 2048, 3072, 4096
+        127, 128, 129, 255, 256, 512, 761, 768, 1024, 1536, 2048, 3072, 4096,
+        6144, 8192, 12288, 16384
     };
     (void)cmp_i16; (void)cmp_i32; (void)cmp_u32; (void)cmp_i64; (void)cmp_u64;
+    crypto_sort(NULL, 0);
+    crypto_sort(NULL, -1);
     for (size_t k = 0; k < sizeof(ns) / sizeof(ns[0]); k++) {
         for (int mode = 0; mode < 4; mode++) {
-            if (check_case(ns[k], mode, 0x9e3779b97f4a7c15ULL ^ (uint64_t)(k * 17 + mode))) {
-                return 1;
+            for (int unaligned = 0; unaligned <= 1; unaligned++) {
+                if (check_case(ns[k], mode, unaligned, 0x9e3779b97f4a7c15ULL ^ (uint64_t)(k * 31 + mode * 2 + unaligned))) {
+                    return 1;
+                }
             }
         }
     }
@@ -293,6 +311,19 @@ def verify_exports(
                                     bad_syms.append(sym)
                         if bad_syms:
                             print(f"FAIL [symbols] {prim}/{impl} {cf.name}: un-namespaced globals {bad_syms}", file=sys.stderr)
+                            return 1
+
+                        nmu_res = run([nm, "-u", str(obj)])
+                        if nmu_res.returncode != 0:
+                            print(f"FAIL [nm -u] {prim}/{impl}: {nmu_res.stderr}", file=sys.stderr)
+                            return 1
+                        heap_syms = []
+                        for line in nmu_res.stdout.splitlines():
+                            parts = line.split()
+                            if parts and parts[-1].lstrip("_") in ("malloc", "calloc", "realloc", "free"):
+                                heap_syms.append(parts[-1])
+                        if heap_syms:
+                            print(f"FAIL [heap] {prim}/{impl} {cf.name}: links heap symbols {heap_syms}", file=sys.stderr)
                             return 1
 
                         aud = run([sys.executable, str(ROOT / "scripts/audit_ct_binary.py"), str(obj)], env=audit_env)

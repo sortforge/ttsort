@@ -109,6 +109,9 @@ test-oom: build/test_oom
 test-cov:
 	python3 scripts/check_coverage.py
 
+test-matrix:
+	python3 scripts/check_compile_matrix.py --arch $(if $(TARGET_ARCH),$(TARGET_ARCH),auto) --cc $(CC)
+
 build/test_san: tests/test_ttsort.c $(SAN_OBJS)
 	$(CC) $(SAN_CFLAGS) $(DISP_FLAGS) tests/test_ttsort.c $(SAN_OBJS) -lm -o $@
 

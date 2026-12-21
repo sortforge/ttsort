@@ -1966,6 +1966,228 @@ static void check_all_backends_direct(void) {
 #undef CHECK_BACKEND_SUITE
 #endif
 
+static int cmp_f32_ord(const void *a, const void *b) {
+    uint32_t x = f32_ord_key(*(const float *)a), y = f32_ord_key(*(const float *)b);
+    return (x > y) - (x < y);
+}
+static int cmp_f64_ord(const void *a, const void *b) {
+    uint64_t x = f64_ord_key(*(const double *)a), y = f64_ord_key(*(const double *)b);
+    return (x > y) - (x < y);
+}
+
+static void check_sort_contracts(void) {
+    /* Metamorphic + unaligned (+1 elem with pre/post canaries) + n<=0 contracts across all 10 types. */
+    const long long ns[] = {
+        0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65,
+        127, 128, 192, 255, 256, 384, 512, 761, 768, 1024, 1536, 2048, 3072, 4096
+    };
+    const size_t max_n = 4096u;
+    const size_t cap = max_n + 4u;
+
+    /* Negative n must be a safe no-op without touching pointers. */
+    ttsort_int16(NULL, -1);   ttsort_int16_down(NULL, -100);
+    ttsort_uint16(NULL, -1);  ttsort_uint16_down(NULL, -100);
+    ttsort_int32(NULL, -1);   ttsort_int32_down(NULL, -100);
+    ttsort_uint32(NULL, -1);  ttsort_uint32_down(NULL, -100);
+    ttsort_float32(NULL, -1); ttsort_float32_down(NULL, -100);
+    ttsort_int64(NULL, -1);   ttsort_int64_down(NULL, -100);
+    ttsort_uint64(NULL, -1);  ttsort_uint64_down(NULL, -100);
+    ttsort_float64(NULL, -1); ttsort_float64_down(NULL, -100);
+    ttsort_int128(NULL, -1);  ttsort_int128_down(NULL, -100);
+    ttsort_uint128(NULL, -1); ttsort_uint128_down(NULL, -100);
+
+#define CHECK_CONTRACT_TY(TY, FN_ASC, FN_DESC, CMP_FN, CANARY_LO, CANARY_HI, GEN_EXPR) do { \
+        TY *raw = (TY *)malloc(cap * sizeof(TY)); \
+        TY *ref = (TY *)malloc(cap * sizeof(TY)); \
+        TY *orig = (TY *)malloc(cap * sizeof(TY)); \
+        if (!raw || !ref || !orig) fail("contract oom", 0); \
+        for (size_t si = 0; si < sizeof(ns) / sizeof(ns[0]); si++) { \
+            long long n = ns[si]; \
+            for (int pat = 0; pat < 4; pat++) { \
+                /* Offset by +1 element to force misalignment (like SUPERCOP try.c unalign()). */ \
+                TY *p = raw + 1; \
+                raw[0] = (CANARY_LO); \
+                raw[n + 1] = (CANARY_HI); \
+                for (long long i = 0; i < n; i++) { \
+                    uint64_t r = xorshift64(); \
+                    if (pat == 1) r = 0x5555555555555555ULL; \
+                    else if (pat == 2) r = (uint64_t)(n - i); \
+                    else if (pat == 3) r = (i & 1LL) ? ~0ULL : 0ULL; \
+                    orig[i] = p[i] = ref[i] = (GEN_EXPR); \
+                } \
+                FN_ASC(p, n); \
+                if (n > 0) qsort(ref, (size_t)n, sizeof(TY), (CMP_FN)); \
+                if (memcmp(&raw[0], &(TY){CANARY_LO}, sizeof(TY)) != 0 || \
+                    memcmp(&raw[n + 1], &(TY){CANARY_HI}, sizeof(TY)) != 0) \
+                    fail("unaligned canary clobber (" #FN_ASC ")", n); \
+                if (n > 0 && memcmp(p, ref, (size_t)n * sizeof(TY)) != 0) \
+                    fail("unaligned oracle mismatch (" #FN_ASC ")", n); \
+                /* Idempotence: sort(sort(x)) == sort(x). */ \
+                FN_ASC(p, n); \
+                if (n > 0 && memcmp(p, ref, (size_t)n * sizeof(TY)) != 0) \
+                    fail("idempotence failure (" #FN_ASC ")", n); \
+                /* Reversal duality: sort_down(x) == rev(sort(x)). */ \
+                if (n > 0) memcpy(p, orig, (size_t)n * sizeof(TY)); \
+                FN_DESC(p, n); \
+                if (memcmp(&raw[0], &(TY){CANARY_LO}, sizeof(TY)) != 0 || \
+                    memcmp(&raw[n + 1], &(TY){CANARY_HI}, sizeof(TY)) != 0) \
+                    fail("unaligned canary clobber (" #FN_DESC ")", n); \
+                for (long long i = 0; i < n; i++) { \
+                    if (memcmp(&p[i], &ref[n - 1 - i], sizeof(TY)) != 0) \
+                        fail("reversal duality failure (" #FN_DESC ")", n); \
+                } \
+            } \
+        } \
+        free(orig); free(ref); free(raw); \
+    } while (0)
+
+    CHECK_CONTRACT_TY(int16_t, ttsort_int16, ttsort_int16_down, cmp_i16,
+                      (int16_t)-23456, (int16_t)23456, (int16_t)r);
+    CHECK_CONTRACT_TY(uint16_t, ttsort_uint16, ttsort_uint16_down, cmp_u16,
+                      (uint16_t)0xBEEFu, (uint16_t)0xCAFEu, (uint16_t)r);
+    CHECK_CONTRACT_TY(int32_t, ttsort_int32, ttsort_int32_down, cmp_i32_asc,
+                      (int32_t)0x5A5AA5A5u, (int32_t)0x3C3CC3C3u, (int32_t)r);
+    CHECK_CONTRACT_TY(uint32_t, ttsort_uint32, ttsort_uint32_down, cmp_u32_asc,
+                      0xDEADBEEFu, 0xFEEDFACEu, (uint32_t)r);
+    CHECK_CONTRACT_TY(float, ttsort_float32, ttsort_float32_down, cmp_f32_ord,
+                      -12345.5f, 54321.25f, (float)((int32_t)r % 20000) * 0.25f);
+    CHECK_CONTRACT_TY(int64_t, ttsort_int64, ttsort_int64_down, cmp_i64_asc,
+                      (int64_t)0x5A5AA5A55A5AA5A5ULL, (int64_t)0x3C3CC3C33C3CC3C3ULL, (int64_t)r);
+    CHECK_CONTRACT_TY(uint64_t, ttsort_uint64, ttsort_uint64_down, cmp_u64_asc,
+                      0xDEADBEEFCAFEBABEULL, 0xFEEDFACEBADC0FFEULL, r);
+    CHECK_CONTRACT_TY(double, ttsort_float64, ttsort_float64_down, cmp_f64_ord,
+                      -98765.5, 56789.25, (double)((int32_t)r % 20000) * 0.25);
+#undef CHECK_CONTRACT_TY
+
+    /* 128-bit signed and unsigned unaligned canary + idempotence + reversal duality contracts. */
+    {
+        const long long ns128[] = { 0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 127, 128, 255, 256, 512 };
+        const size_t cap128 = 516u;
+        ttsort_u128_t *raw_u = (ttsort_u128_t *)malloc(cap128 * sizeof *raw_u);
+        ttsort_u128_t *ref_u = (ttsort_u128_t *)malloc(cap128 * sizeof *ref_u);
+        ttsort_u128_t *orig_u = (ttsort_u128_t *)malloc(cap128 * sizeof *orig_u);
+        ttsort_i128_t *raw_i = (ttsort_i128_t *)malloc(cap128 * sizeof *raw_i);
+        ttsort_i128_t *ref_i = (ttsort_i128_t *)malloc(cap128 * sizeof *ref_i);
+        ttsort_i128_t *orig_i = (ttsort_i128_t *)malloc(cap128 * sizeof *orig_i);
+        if (!raw_u || !ref_u || !orig_u || !raw_i || !ref_i || !orig_i) fail("contract128 oom", 0);
+        const ttsort_u128_t cu_lo = { 0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL };
+        const ttsort_u128_t cu_hi = { 0xCAFEBABEDEADBEEFULL, 0xFEEDFACEBADC0FFEULL };
+        const ttsort_i128_t ci_lo = { 0x1122334455667788ULL, (int64_t)0x99AABBCCDDEEFF00ULL };
+        const ttsort_i128_t ci_hi = { 0xCAFEBABEDEADBEEFULL, (int64_t)0x7EEDFACEBADC0FFEULL };
+        for (size_t si = 0; si < sizeof(ns128) / sizeof(ns128[0]); si++) {
+            long long n = ns128[si];
+            for (int pat = 0; pat < 4; pat++) {
+                ttsort_u128_t *pu = raw_u + 1;
+                ttsort_i128_t *pi = raw_i + 1;
+                raw_u[0] = cu_lo; raw_u[n + 1] = cu_hi;
+                raw_i[0] = ci_lo; raw_i[n + 1] = ci_hi;
+                for (long long i = 0; i < n; i++) {
+                    uint64_t lo = xorshift64(), hi = xorshift64();
+                    if (pat == 1) { lo = 0x5555555555555555ULL; hi = 0xAAAAAAAAAAAAAAAAULL; }
+                    else if (pat == 2) { lo = (uint64_t)(n - i); hi = (uint64_t)(n - i); }
+                    else if (pat == 3) { lo = (i & 1LL) ? ~0ULL : 0ULL; hi = (i & 1LL) ? ~0ULL : 0ULL; }
+                    orig_u[i] = pu[i] = ref_u[i] = (ttsort_u128_t){ lo, hi };
+                    orig_i[i] = pi[i] = ref_i[i] = (ttsort_i128_t){ lo, (int64_t)hi };
+                }
+                ttsort_uint128(pu, n);
+                ttsort_int128(pi, n);
+                if (n > 0) {
+                    qsort(ref_u, (size_t)n, sizeof *ref_u, cmp_u128);
+                    qsort(ref_i, (size_t)n, sizeof *ref_i, cmp_i128);
+                }
+                if (memcmp(&raw_u[0], &cu_lo, sizeof cu_lo) != 0 || memcmp(&raw_u[n + 1], &cu_hi, sizeof cu_hi) != 0 ||
+                    memcmp(&raw_i[0], &ci_lo, sizeof ci_lo) != 0 || memcmp(&raw_i[n + 1], &ci_hi, sizeof ci_hi) != 0)
+                    fail("unaligned 128-bit canary clobber", n);
+                if (n > 0 && (memcmp(pu, ref_u, (size_t)n * sizeof *pu) != 0 ||
+                              memcmp(pi, ref_i, (size_t)n * sizeof *pi) != 0))
+                    fail("unaligned 128-bit oracle mismatch", n);
+                ttsort_uint128(pu, n); ttsort_int128(pi, n);
+                if (n > 0 && (memcmp(pu, ref_u, (size_t)n * sizeof *pu) != 0 ||
+                              memcmp(pi, ref_i, (size_t)n * sizeof *pi) != 0))
+                    fail("128-bit idempotence failure", n);
+                if (n > 0) {
+                    memcpy(pu, orig_u, (size_t)n * sizeof *pu);
+                    memcpy(pi, orig_i, (size_t)n * sizeof *pi);
+                }
+                ttsort_uint128_down(pu, n); ttsort_int128_down(pi, n);
+                if (memcmp(&raw_u[0], &cu_lo, sizeof cu_lo) != 0 || memcmp(&raw_u[n + 1], &cu_hi, sizeof cu_hi) != 0 ||
+                    memcmp(&raw_i[0], &ci_lo, sizeof ci_lo) != 0 || memcmp(&raw_i[n + 1], &ci_hi, sizeof ci_hi) != 0)
+                    fail("unaligned 128-bit down canary clobber", n);
+                for (long long i = 0; i < n; i++) {
+                    if (memcmp(&pu[i], &ref_u[n - 1 - i], sizeof *pu) != 0 ||
+                        memcmp(&pi[i], &ref_i[n - 1 - i], sizeof *pi) != 0)
+                        fail("128-bit reversal duality failure", n);
+                }
+            }
+        }
+        free(orig_i); free(ref_i); free(raw_i);
+        free(orig_u); free(ref_u); free(raw_u);
+    }
+
+    /* Large power-of-two sorts crossing in-place VPM ceiling into recursive bitonic merge (> 256K). */
+    {
+        const long long n32 = 524288;
+        int32_t *a32 = (int32_t *)malloc((size_t)n32 * sizeof *a32);
+        uint32_t *u32 = (uint32_t *)malloc((size_t)n32 * sizeof *u32);
+        if (!a32 || !u32) fail("large sort32 oom", n32);
+        uint64_t xor_i32 = 0, xor_u32 = 0;
+        for (long long i = 0; i < n32; i++) {
+            uint64_t r = xorshift64();
+            a32[i] = (int32_t)r;
+            u32[i] = (uint32_t)(r >> 32);
+            xor_i32 ^= (uint32_t)a32[i];
+            xor_u32 ^= u32[i];
+        }
+        ttsort_int32(a32, n32);
+        ttsort_uint32(u32, n32);
+        uint64_t chk_i32 = 0, chk_u32 = 0;
+        for (long long i = 0; i < n32; i++) {
+            chk_i32 ^= (uint32_t)a32[i];
+            chk_u32 ^= u32[i];
+            if (i > 0 && a32[i - 1] > a32[i]) fail("large int32 sort order", n32);
+            if (i > 0 && u32[i - 1] > u32[i]) fail("large uint32 sort order", n32);
+        }
+        if (chk_i32 != xor_i32 || chk_u32 != xor_u32) fail("large 32b sort multiset", n32);
+        ttsort_int32_down(a32, n32);
+        ttsort_uint32_down(u32, n32);
+        for (long long i = 1; i < n32; i++) {
+            if (a32[i - 1] < a32[i]) fail("large int32_down order", n32);
+            if (u32[i - 1] < u32[i]) fail("large uint32_down order", n32);
+        }
+        free(u32); free(a32);
+
+        const long long n64 = 262144;
+        int64_t *a64 = (int64_t *)malloc((size_t)n64 * sizeof *a64);
+        uint64_t *u64 = (uint64_t *)malloc((size_t)n64 * sizeof *u64);
+        if (!a64 || !u64) fail("large sort64 oom", n64);
+        uint64_t xor_i64 = 0, xor_u64 = 0;
+        for (long long i = 0; i < n64; i++) {
+            uint64_t r = xorshift64();
+            a64[i] = (int64_t)r;
+            u64[i] = r ^ 0x9e3779b97f4a7c15ULL;
+            xor_i64 ^= (uint64_t)a64[i];
+            xor_u64 ^= u64[i];
+        }
+        ttsort_int64(a64, n64);
+        ttsort_uint64(u64, n64);
+        uint64_t chk_i64 = 0, chk_u64 = 0;
+        for (long long i = 0; i < n64; i++) {
+            chk_i64 ^= (uint64_t)a64[i];
+            chk_u64 ^= u64[i];
+            if (i > 0 && a64[i - 1] > a64[i]) fail("large int64 sort order", n64);
+            if (i > 0 && u64[i - 1] > u64[i]) fail("large uint64 sort order", n64);
+        }
+        if (chk_i64 != xor_i64 || chk_u64 != xor_u64) fail("large 64b sort multiset", n64);
+        ttsort_int64_down(a64, n64);
+        ttsort_uint64_down(u64, n64);
+        for (long long i = 1; i < n64; i++) {
+            if (a64[i - 1] < a64[i]) fail("large int64_down order", n64);
+            if (u64[i - 1] < u64[i]) fail("large uint64_down order", n64);
+        }
+        free(u64); free(a64);
+    }
+}
+
 int main(void) {
     printf("ttsort v%d.%d.%d -- active backend: %s\n",
            TTSORT_VERSION_MAJOR, TTSORT_VERSION_MINOR, TTSORT_VERSION_PATCH,
@@ -1987,6 +2209,7 @@ int main(void) {
     check_kv_and_topk_kv();
     check_int16_and_int128();
     check_api_symmetry_and_arg();
+    check_sort_contracts();
     check_large_thresholds();
 #ifndef TTSORT_SHARED
     check_all_backends_direct();
