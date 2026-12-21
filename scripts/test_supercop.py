@@ -295,6 +295,19 @@ def verify_exports(
                             print(f"FAIL [symbols] {prim}/{impl} {cf.name}: un-namespaced globals {bad_syms}", file=sys.stderr)
                             return 1
 
+                        nmu_res = run([nm, "-u", str(obj)])
+                        if nmu_res.returncode != 0:
+                            print(f"FAIL [nm -u] {prim}/{impl}: {nmu_res.stderr}", file=sys.stderr)
+                            return 1
+                        heap_syms = []
+                        for line in nmu_res.stdout.splitlines():
+                            parts = line.split()
+                            if parts and parts[-1].lstrip("_") in ("malloc", "calloc", "realloc", "free"):
+                                heap_syms.append(parts[-1])
+                        if heap_syms:
+                            print(f"FAIL [heap] {prim}/{impl} {cf.name}: links heap symbols {heap_syms}", file=sys.stderr)
+                            return 1
+
                         aud = run([sys.executable, str(ROOT / "scripts/audit_ct_binary.py"), str(obj)], env=audit_env)
                         if aud.returncode != 0:
                             print(f"FAIL [ct-audit] {prim}/{impl} ({opt}) {cf.name}:\n{aud.stdout}{aud.stderr}", file=sys.stderr)

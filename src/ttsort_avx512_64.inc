@@ -767,7 +767,7 @@ TTSORT_NOINLINE static void A564_FN(vpm_finish)(A512_64_TY *x, A512_64_TY *tmp, 
     } \
 } while (0)
 
-#if TTSORT_MAX_STACK_BYTES >= 4096 || !defined(TTSORT_NO_MALLOC)
+#if TTSORT_MAX_STACK_BYTES >= 4096
 TTSORT_NOINLINE static void A564_FN(r_st3)(A512_64_TY *src, A512_64_TY *dst, long long R, int round) {
     const __m512i tt_p4 = _mm512_setr_epi64(7,6,5,4,3,2,1,0);
     long long r = R * 8;
@@ -844,15 +844,6 @@ TTSORT_NOINLINE static void A564_FN(vpm_leaf_l1_3x)(A512_64_TY *x, long long n, 
     ttsort_secure_zero(tmp, (size_t)n * sizeof *tmp);
 }
 #endif
-#ifndef TTSORT_NO_MALLOC
-TTSORT_NOINLINE static int A564_FN(vpm_leaf_l2_3x)(A512_64_TY *x, long long n, int down) {
-    A512_64_TY *tmp = (A512_64_TY *)ttsort_alloc(n, sizeof(A512_64_TY));
-    if (!tmp) return 0;
-    A564_FN(vpm_finish_3x)(x, tmp, n >> 3, down);
-    ttsort_free_zero(tmp, (size_t)n * sizeof(A512_64_TY));
-    return 1;
-}
-#endif
 
 static int A564_FN(vpm_sort_3pow2)(A512_64_TY *x, long long n, int down) {
     if (n < 384) return 0;
@@ -861,9 +852,6 @@ static int A564_FN(vpm_sort_3pow2)(A512_64_TY *x, long long n, int down) {
 #endif
 #if TTSORT_MAX_STACK_BYTES >= 32768
     if (n <= 3072) { A564_FN(vpm_leaf_l1_3x)(x, n, down); return 1; }
-#endif
-#ifndef TTSORT_NO_MALLOC
-    if (n <= 98304) return A564_FN(vpm_leaf_l2_3x)(x, n, down);
 #endif
     (void)x; (void)down;
     return 0;

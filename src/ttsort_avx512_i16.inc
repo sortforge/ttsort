@@ -512,15 +512,6 @@ TTSORT_NOINLINE static void tt512_16_vpm_leaf_l1_3x(int16_t *x, long long n, int
     ttsort_secure_zero(tmp, (size_t)n * sizeof *tmp);
 }
 #endif
-#ifndef TTSORT_NO_MALLOC
-TTSORT_NOINLINE static int tt512_16_vpm_leaf_l2_3x(int16_t *x, long long n, int down) {
-    int16_t *tmp = (int16_t *)ttsort_alloc(n, sizeof(int16_t));
-    if (!tmp) return 0;
-    tt512_16_vpm_finish_buf_3x(x, tmp, n >> 5, down);
-    ttsort_free_zero(tmp, (size_t)n * sizeof(int16_t));
-    return 1;
-}
-#endif
 
 static int tt512_16_vpm_sort_3pow2(int16_t *x, long long n, int down) {
     if (n < 768) return 0;
@@ -529,9 +520,6 @@ static int tt512_16_vpm_sort_3pow2(int16_t *x, long long n, int down) {
 #endif
 #if TTSORT_MAX_STACK_BYTES >= 32768
     if (n <= 12288) { tt512_16_vpm_leaf_l1_3x(x, n, down); return 1; }
-#endif
-#ifndef TTSORT_NO_MALLOC
-    if (n <= 393216) return tt512_16_vpm_leaf_l2_3x(x, n, down);
 #endif
     return 0;
 }
@@ -564,15 +552,6 @@ TTSORT_NOINLINE static void tt512_16_vpm_leaf_l1(int16_t *x, long long n, int do
     ttsort_secure_zero(tmp, (size_t)n * sizeof *tmp);
 }
 #endif
-#ifndef TTSORT_NO_MALLOC
-TTSORT_NOINLINE static int tt512_16_vpm_leaf_l2(int16_t *x, long long n, int down) {
-    int16_t *tmp = (int16_t *)ttsort_alloc(n, sizeof(int16_t));
-    if (!tmp) return 0;
-    tt512_16_vpm_finish_buf(x, tmp, n >> 5, down);
-    ttsort_free_zero(tmp, (size_t)n * sizeof(int16_t));
-    return 1;
-}
-#endif
 
 static int tt512_16_vpm_sort_pow2(int16_t *x, long long n, int down) {
     if (n < 128) return 0;
@@ -584,9 +563,6 @@ static int tt512_16_vpm_sort_pow2(int16_t *x, long long n, int down) {
 #endif
 #if TTSORT_MAX_STACK_BYTES >= 32768
     if (n <= 16384) { tt512_16_vpm_leaf_l1(x, n, down); return 1; }
-#endif
-#ifndef TTSORT_NO_MALLOC
-    if (n <= 524288) return tt512_16_vpm_leaf_l2(x, n, down);
 #endif
     return 0;
 }

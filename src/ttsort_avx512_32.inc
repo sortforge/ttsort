@@ -904,7 +904,7 @@ TTSORT_NOINLINE static void A532_FN(vpm_finish)(A512_32_TY *x, A512_32_TY *tmp, 
     } \
 } while (0)
 
-#if TTSORT_MAX_STACK_BYTES >= 32768 || !defined(TTSORT_NO_MALLOC)
+#if TTSORT_MAX_STACK_BYTES >= 32768
 TTSORT_NOINLINE static void A532_FN(r_st3)(A512_32_TY *src, A512_32_TY *dst, long long R, int round) {
     const __m512i tt_p4 = _mm512_setr_epi32(7,6,5,4,3,2,1,0,15,14,13,12,11,10,9,8);
     const __m512i tt_p8 = _mm512_setr_epi32(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
@@ -986,37 +986,12 @@ TTSORT_NOINLINE static void A532_FN(vpm_leaf_l1_3x)(A512_32_TY *x, long long n, 
     ttsort_secure_zero(tmp, (size_t)n * sizeof *tmp);
 }
 #endif
-#ifndef TTSORT_NO_MALLOC
-TTSORT_NOINLINE static int A532_FN(vpm_leaf_l2)(A512_32_TY *x, long long n, int down) {
-    A512_32_TY *tmp = (A512_32_TY *)ttsort_alloc(n, sizeof(A512_32_TY));
-    if (!tmp) {
-#if TT512_INPLACE_MAX_M < 16384
-        if (n > (TT512_INPLACE_MAX_M * 16LL)) return 0;
-#endif
-        A532_FN(vpm_finish)(x, NULL, n >> 4, down);
-        return 1;
-    }
-    A532_FN(vpm_finish)(x, tmp, n >> 4, down);
-    ttsort_free_zero(tmp, (size_t)n * sizeof(A512_32_TY));
-    return 1;
-}
-TTSORT_NOINLINE static int A532_FN(vpm_leaf_l2_3x)(A512_32_TY *x, long long n, int down) {
-    A512_32_TY *tmp = (A512_32_TY *)ttsort_alloc(n, sizeof(A512_32_TY));
-    if (!tmp) return 0;
-    A532_FN(vpm_finish_3x)(x, tmp, n >> 4, down);
-    ttsort_free_zero(tmp, (size_t)n * sizeof(A512_32_TY));
-    return 1;
-}
-#endif
 
 static int A532_FN(vpm_sort_3pow2)(A512_32_TY *x, long long n, int down) {
     /* On AVX-512, sort_3q2 with in-register sort_256 beats 48-vec VPM at N=768; VPM wins >= 1536. */
     if (n < 1536) return 0;
 #if TTSORT_MAX_STACK_BYTES >= 32768
     if (n <= 6144) { A532_FN(vpm_leaf_l1_3x)(x, n, down); return 1; }
-#endif
-#ifndef TTSORT_NO_MALLOC
-    if (n <= 196608) return A532_FN(vpm_leaf_l2_3x)(x, n, down);
 #endif
     (void)x; (void)down;
     return 0;
@@ -1129,11 +1104,7 @@ TTSORT_NOINLINE static void A532_FN(sort_pow2)(A512_32_TY *x, long long n, int d
 #if TTSORT_MAX_STACK_BYTES >= 32768
     if (n <= 8192) { A532_FN(vpm_leaf_l1)(x, n, down); return; }
 #endif
-#ifndef TTSORT_NO_MALLOC
-    if (n <= 262144 && A532_FN(vpm_leaf_l2)(x, n, down)) return;
-#else
     if (n <= (TT512_INPLACE_MAX_M * 16LL)) { A532_FN(vpm_finish)(x, NULL, n >> 4, down); return; }
-#endif
     long long h = n >> 1;
     A532_FN(sort_pow2)(x, h, !down);
     A532_FN(sort_pow2)(x + h, h, down);

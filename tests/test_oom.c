@@ -114,7 +114,7 @@ static void check_perm_f64(const double *keys, const double *sorted,
 static void check_oom_suite(void) {
     const int is_avx2 = strcmp(ttsort_backend_name(), "avx2") == 0;
 
-    /* 1. Large int64 sort (AVX2/AVX-512 are in-place with L1 VPM; SSE4.2/NEON fall back on OOM). */
+    /* 1. Large int64/uint64 sorts (power-of-two + smooth 3*2^k) must never call malloc. */
     {
         const long long n = 8192;
         int64_t *a = (int64_t *)xmalloc((size_t)n * sizeof *a, "setup sort64");
@@ -127,7 +127,7 @@ static void check_oom_suite(void) {
         ttsort_int64(a, n);
         oom_active = 0;
         if (memcmp(a, ref, (size_t)n * sizeof *a) != 0) fail("int64 sort OOM mismatch");
-        if (is_avx2 && oom_hits != before) fail("int64 sort unexpectedly called malloc");
+        if (oom_hits != before) fail("int64 sort unexpectedly called malloc");
 
         before = oom_hits;
         oom_active = 1;
@@ -135,7 +135,32 @@ static void check_oom_suite(void) {
         oom_active = 0;
         for (long long i = 0; i < n; i++)
             if (a[i] != ref[n - 1 - i]) fail("int64_down OOM mismatch");
-        if (is_avx2 && oom_hits != before) fail("int64_down unexpectedly called malloc");
+        if (oom_hits != before) fail("int64_down unexpectedly called malloc");
+
+        const long long n3x = 6144;
+        for (long long i = 0; i < n3x; i++) a[i] = ref[i] = (int64_t)next_u64();
+        ttsort_int64(ref, n3x);
+        before = oom_hits;
+        oom_active = 1;
+        ttsort_int64(a, n3x);
+        oom_active = 0;
+        if (memcmp(a, ref, (size_t)n3x * sizeof *a) != 0) fail("int64 smooth sort OOM mismatch");
+        if (oom_hits != before) fail("int64 smooth sort unexpectedly called malloc");
+
+        uint64_t *u = (uint64_t *)xmalloc((size_t)n3x * sizeof *u, "setup sortu64");
+        uint64_t *uref = (uint64_t *)xmalloc((size_t)n3x * sizeof *uref, "setup sortu64");
+        for (long long i = 0; i < n3x; i++) u[i] = uref[i] = next_u64();
+        ttsort_uint64(uref, n3x);
+        before = oom_hits;
+        oom_active = 1;
+        ttsort_uint64(u, n3x);
+        oom_active = 0;
+        if (memcmp(u, uref, (size_t)n3x * sizeof *u) != 0) fail("uint64 smooth sort OOM mismatch");
+        if (oom_hits != before) fail("uint64 smooth sort unexpectedly called malloc");
+        free(u);
+        free(uref);
+        for (long long i = 0; i < n; i++) a[i] = ref[i] = (int64_t)next_u64();
+        ttsort_int64(ref, n);
 #ifdef TTSORT_ENABLE_AVX2
         if (is_avx2 || strcmp(ttsort_backend_name(), "avx512") == 0) {
             for (long long i = 0; i < n; i++) a[i] = ref[n - 1 - i];
@@ -167,7 +192,7 @@ static void check_oom_suite(void) {
         free(ref);
     }
 
-    /* 1b. Large int32 sort (AVX-512 hits tt512_32_vpm_leaf_l2 malloc -> in-place permute fallback). */
+    /* 1b. Large int32/uint32/smooth sorts must never call malloc on any backend. */
     {
         const long long n = 16384;
         int32_t *a = (int32_t *)xmalloc((size_t)n * sizeof *a, "setup sort32");
@@ -180,7 +205,31 @@ static void check_oom_suite(void) {
         ttsort_int32(a, n);
         oom_active = 0;
         if (memcmp(a, ref, (size_t)n * sizeof *a) != 0) fail("int32 sort OOM mismatch");
-        if (strcmp(ttsort_backend_name(), "avx512") == 0) expect_oom(before, "avx512 int32 sort did not hit malloc OOM");
+        if (oom_hits != before) fail("int32 sort unexpectedly called malloc");
+
+        const long long n3x = 12288;
+        for (long long i = 0; i < n3x; i++) a[i] = ref[i] = (int32_t)next_u64();
+        ttsort_int32(ref, n3x);
+        before = oom_hits;
+        oom_active = 1;
+        ttsort_int32(a, n3x);
+        oom_active = 0;
+        if (memcmp(a, ref, (size_t)n3x * sizeof *a) != 0) fail("int32 smooth sort OOM mismatch");
+        if (oom_hits != before) fail("int32 smooth sort unexpectedly called malloc");
+
+        uint32_t *u = (uint32_t *)xmalloc((size_t)n * sizeof *u, "setup sortu32");
+        uint32_t *uref = (uint32_t *)xmalloc((size_t)n * sizeof *uref, "setup sortu32");
+        for (long long i = 0; i < n; i++) u[i] = uref[i] = (uint32_t)next_u64();
+        ttsort_uint32(uref, n);
+        before = oom_hits;
+        oom_active = 1;
+        ttsort_uint32(u, n);
+        oom_active = 0;
+        if (memcmp(u, uref, (size_t)n * sizeof *u) != 0) fail("uint32 sort OOM mismatch");
+        if (oom_hits != before) fail("uint32 sort unexpectedly called malloc");
+
+        free(u);
+        free(uref);
         free(a);
         free(ref);
     }
@@ -642,7 +691,7 @@ static void check_oom_suite(void) {
         free(ru32); free(ku32); free(ri32); free(ki32);
     }
 
-    /* Large int16 sort OOM fallback (32768 exercises AVX2/AVX-512 L2 VPM malloc fallback). */
+    /* Large int16 sorts (power-of-two + smooth 3*2^k) must never call malloc on any backend. */
     {
         const long long n = 32768;
         int16_t *a = (int16_t *)xmalloc((size_t)n * sizeof *a, "setup sort16");
@@ -650,16 +699,30 @@ static void check_oom_suite(void) {
         for (long long i = 0; i < n; i++) a[i] = ref[i] = (int16_t)next_u64();
         ttsort_int16(ref, n);
 
+        long long before = oom_hits;
         oom_active = 1;
         ttsort_int16(a, n);
         oom_active = 0;
         if (memcmp(a, ref, (size_t)n * sizeof *a) != 0) fail("int16 sort OOM mismatch");
+        if (oom_hits != before) fail("int16 sort unexpectedly called malloc");
 
+        before = oom_hits;
         oom_active = 1;
         ttsort_int16_down(a, n);
         oom_active = 0;
         for (long long i = 0; i < n; i++)
             if (a[i] != ref[n - 1 - i]) fail("int16_down OOM mismatch");
+        if (oom_hits != before) fail("int16_down unexpectedly called malloc");
+
+        const long long n3x = 24576;
+        for (long long i = 0; i < n3x; i++) a[i] = ref[i] = (int16_t)next_u64();
+        ttsort_int16(ref, n3x);
+        before = oom_hits;
+        oom_active = 1;
+        ttsort_int16(a, n3x);
+        oom_active = 0;
+        if (memcmp(a, ref, (size_t)n3x * sizeof *a) != 0) fail("int16 smooth sort OOM mismatch");
+        if (oom_hits != before) fail("int16 smooth sort unexpectedly called malloc");
         free(a); free(ref);
     }
 }
