@@ -1,6 +1,6 @@
 .{
     .name = .ttsort,
-    .version = "0.3.0",
+    .version = "0.3.1",
     .fingerprint = 0x5d438545eb376269,
     .minimum_zig_version = "0.14.0",
     .dependencies = .{},
