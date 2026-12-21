@@ -112,8 +112,6 @@ static void check_perm_f64(const double *keys, const double *sorted,
 }
 
 static void check_oom_suite(void) {
-    const int is_avx2 = strcmp(ttsort_backend_name(), "avx2") == 0;
-
     /* 1. Large int64/uint64 sorts (power-of-two + smooth 3*2^k) must never call malloc. */
     {
         const long long n = 8192;
@@ -162,7 +160,7 @@ static void check_oom_suite(void) {
         for (long long i = 0; i < n; i++) a[i] = ref[i] = (int64_t)next_u64();
         ttsort_int64(ref, n);
 #ifdef TTSORT_ENABLE_AVX2
-        if (is_avx2 || strcmp(ttsort_backend_name(), "avx512") == 0) {
+        if (strcmp(ttsort_backend_name(), "avx2") == 0 || strcmp(ttsort_backend_name(), "avx512") == 0) {
             for (long long i = 0; i < n; i++) a[i] = ref[n - 1 - i];
             before = oom_hits;
             oom_active = 1;
