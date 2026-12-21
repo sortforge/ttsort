@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 - 2026-12-21
+
+- fix(avx512): remove heap allocations from 16-, 32-, and 64-bit sorts
+- test: add strict C99 compile-matrix and SUPERCOP zero-heap gates
+- test: harden OOM, OOB, and 10-type contract test coverage
+
 ## 0.3.0 - 2026-12-19
 
 - Added native 16-bit VPM-Sort kernels across AVX-512BW, AVX2, ARM64 NEON, SSE4.2, and WebAssembly SIMD128, with zeroized scratch and low-stack fallback.
