@@ -212,17 +212,30 @@ static void check_kv(GuardArena *ka, GuardArena *va, GuardArena *sa, GuardArena 
     (void)ttsort_compact_u64(u64, marks, n);
 
     if (n == 0) {
-        /* Verify n == 0 never dereferences any input/output/scratch pointer. */
-        ttsort_int16(NULL, 0); ttsort_uint16(NULL, 0);
-        ttsort_uint128(NULL, 0); ttsort_int128(NULL, 0);
-        ttsort_uint32_topk(NULL, 0, 8, NULL); ttsort_float32_topk(NULL, 0, 8, NULL);
-        ttsort_uint64_topk(NULL, 0, 8, NULL); ttsort_float64_topk(NULL, 0, 8, NULL);
-        ttsort_topk_kv_f64_u64(NULL, NULL, 0, 8, NULL, NULL, 0, NULL, 0u);
-        ttsort_argtopk_i32(NULL, 0, 8, NULL, 0, NULL, 0u);
-        ttsort_argtopk_f64(NULL, 0, 8, NULL, 1, NULL, 0u);
-        ttsort_argsort_i32(NULL, 0, NULL, 0, NULL, 0u);
-        ttsort_argsort_f64(NULL, 0, NULL, 1, NULL, 0u);
-        (void)ttsort_int16_select(NULL, 0, 0); (void)ttsort_uint16_median(NULL, 0);
+        /* Verify n <= 0 never dereferences any input/output/scratch pointer. */
+        const long long nonpos[3] = { 0, -1, -100 };
+        for (int zi = 0; zi < 3; zi++) {
+            long long z = nonpos[zi];
+            ttsort_int16(NULL, z); ttsort_int16_down(NULL, z);
+            ttsort_uint16(NULL, z); ttsort_uint16_down(NULL, z);
+            ttsort_int32(NULL, z); ttsort_int32_down(NULL, z);
+            ttsort_uint32(NULL, z); ttsort_uint32_down(NULL, z);
+            ttsort_float32(NULL, z); ttsort_float32_down(NULL, z);
+            ttsort_int64(NULL, z); ttsort_int64_down(NULL, z);
+            ttsort_uint64(NULL, z); ttsort_uint64_down(NULL, z);
+            ttsort_float64(NULL, z); ttsort_float64_down(NULL, z);
+            ttsort_uint128(NULL, z); ttsort_uint128_down(NULL, z);
+            ttsort_int128(NULL, z); ttsort_int128_down(NULL, z);
+            ttsort_uint32_topk(NULL, z, 8, NULL); ttsort_float32_topk(NULL, z, 8, NULL);
+            ttsort_uint64_topk(NULL, z, 8, NULL); ttsort_float64_topk(NULL, z, 8, NULL);
+            ttsort_topk_kv_f64_u64(NULL, NULL, z, 8, NULL, NULL, 0, NULL, 0u);
+            ttsort_argtopk_i32(NULL, z, 8, NULL, 0, NULL, 0u);
+            ttsort_argtopk_f64(NULL, z, 8, NULL, 1, NULL, 0u);
+            ttsort_argsort_i32(NULL, z, NULL, 0, NULL, 0u);
+            ttsort_argsort_f64(NULL, z, NULL, 1, NULL, 0u);
+            (void)ttsort_int16_select(NULL, z, 0); (void)ttsort_uint16_median(NULL, z);
+            (void)ttsort_compact_u32(NULL, NULL, z); (void)ttsort_compact_u64(NULL, NULL, z);
+        }
         return;
     }
 
@@ -372,7 +385,7 @@ int main(void) {
         }
     }
 
-    const long long bases[] = {512, 761, 1024, 1536, 2048, 3072, 4096};
+    const long long bases[] = {512, 761, 768, 1024, 1536, 2048, 3072, 4096, 6144};
     const long long deltas[] = {-15, -7, -3, -2, -1, 0, 1, 2, 3, 7, 15};
     for (size_t bi = 0; bi < sizeof(bases) / sizeof(bases[0]); bi++) {
         for (size_t di = 0; di < sizeof(deltas) / sizeof(deltas[0]); di++) {

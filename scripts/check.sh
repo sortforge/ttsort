@@ -32,33 +32,8 @@ fi
 echo "==> [1/5] Repo, doc, ABI, Lean, and .inc macro hygiene"
 python3 scripts/check_hygiene.py
 
-echo "==> [2/5] Strict C99 (-Wpedantic -Wshadow) & C99/C++17 header check"
-STRICT="-O3 -std=c99 -fno-strict-aliasing -Wall -Wextra -Werror -Wpedantic -Wshadow -Iinclude -Isrc"
-case "$ARCH" in
-    x86_64|amd64)
-        "$CC" $STRICT -DTTSORT_ENABLE_SSE42 -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_dispatch.c
-        "$CC" $STRICT -msse4.2 -DTTSORT_ENABLE_SSE42 -fsyntax-only src/ttsort_sse42.c
-        "$CC" $STRICT -mavx2 -DTTSORT_ENABLE_AVX2 -fsyntax-only src/ttsort_avx2.c
-        "$CC" $STRICT -mavx512f -mavx512vl -mavx512dq -mavx512bw -DTTSORT_ENABLE_AVX2 -DTTSORT_ENABLE_AVX512 -fsyntax-only src/ttsort_avx512.c
-        ;;
-    arm64|aarch64)
-        if [ "$(uname -s)" = "Linux" ]; then
-            "$CC" $STRICT -DTTSORT_ENABLE_NEON -DTTSORT_ENABLE_SVE -fsyntax-only src/ttsort_dispatch.c
-            "$CC" $STRICT -march=armv8-a+sve -DTTSORT_ENABLE_SVE -fsyntax-only src/ttsort_sve.c
-        else
-            "$CC" $STRICT -DTTSORT_ENABLE_NEON -fsyntax-only src/ttsort_dispatch.c
-        fi
-        "$CC" $STRICT -DTTSORT_ENABLE_NEON -fsyntax-only src/ttsort_neon.c
-        ;;
-    riscv64)
-        "$CC" $STRICT -DTTSORT_ENABLE_RVV -fsyntax-only src/ttsort_dispatch.c
-        "$CC" $STRICT -march=rv64gcv -DTTSORT_ENABLE_RVV -fsyntax-only src/ttsort_rvv.c
-        ;;
-    *)
-        "$CC" $STRICT -fsyntax-only src/ttsort_dispatch.c
-        ;;
-esac
-"$CC" $STRICT -fsyntax-only src/ttsort_portable.c
+echo "==> [2/5] Strict C99 compile matrix (-Wpedantic -Wshadow) & C99/C++17 header check"
+python3 scripts/check_compile_matrix.py --cc "$CC"
 printf '#include "ttsort.h"\nint main(void){return 0;}\n' \
     | "$CC" -x c -std=c99 -Wall -Wextra -Werror -Wpedantic -Iinclude -fsyntax-only -
 if command -v c++ >/dev/null 2>&1; then

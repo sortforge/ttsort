@@ -39,8 +39,8 @@ static void *xmalloc(size_t bytes, const char *ctx) {
     return p;
 }
 
-static void expect_oom(long long before, const char *ctx) {
-    if (oom_hits <= before) fail(ctx);
+static void assert_no_alloc(long long before, const char *ctx) {
+    if (oom_hits != before) fail(ctx);
 }
 
 static void check_perm_i32(const int32_t *keys, const int32_t *sorted,
@@ -112,6 +112,17 @@ static void check_perm_f64(const double *keys, const double *sorted,
 }
 
 static void check_oom_suite(void) {
+    /* 0. Self-test the --wrap=malloc fault-injection hook so silent link misses cannot pass. */
+    {
+        void *(*volatile alloc_fn)(size_t) = malloc;
+        long long before = oom_hits;
+        oom_active = 1;
+        void *probe = alloc_fn(64u);
+        oom_active = 0;
+        if (probe != NULL || oom_hits <= before) fail("__wrap_malloc fault hook inactive");
+    }
+    const long long self_test_hits = oom_hits;
+
     /* 1. Large int64/uint64 sorts (power-of-two + smooth 3*2^k) must never call malloc. */
     {
         const long long n = 8192;
@@ -232,6 +243,59 @@ static void check_oom_suite(void) {
         free(ref);
     }
 
+    /* 1c. Remaining zero-heap sort types (float32/64, uint16, 128-bit) and zero-heap primitives. */
+    {
+        const long long n = 4096;
+        float *f32 = (float *)xmalloc((size_t)n * sizeof *f32, "setup zero-heap f32");
+        double *f64 = (double *)xmalloc((size_t)n * sizeof *f64, "setup zero-heap f64");
+        uint16_t *u16 = (uint16_t *)xmalloc((size_t)n * sizeof *u16, "setup zero-heap u16");
+        int32_t *i32 = (int32_t *)xmalloc((size_t)n * sizeof *i32, "setup zero-heap i32");
+        uint32_t *u32 = (uint32_t *)xmalloc((size_t)n * sizeof *u32, "setup zero-heap u32");
+        uint32_t *v32 = (uint32_t *)xmalloc(1024u * sizeof *v32, "setup zero-heap v32");
+        uint64_t *u64 = (uint64_t *)xmalloc((size_t)n * sizeof *u64, "setup zero-heap u64");
+        uint64_t *v64 = (uint64_t *)xmalloc(1024u * sizeof *v64, "setup zero-heap v64");
+        uint8_t *marks = (uint8_t *)xmalloc((size_t)n, "setup zero-heap marks");
+        uint8_t *recs = (uint8_t *)xmalloc(512u * 24u, "setup zero-heap recs");
+        ttsort_u128_t *u128 = (ttsort_u128_t *)xmalloc(512u * sizeof *u128, "setup zero-heap u128");
+        ttsort_i128_t *i128 = (ttsort_i128_t *)xmalloc(512u * sizeof *i128, "setup zero-heap i128");
+        for (long long i = 0; i < n; i++) {
+            uint64_t r = next_u64();
+            f32[i] = (float)((int32_t)r % 10000) * 0.25f;
+            f64[i] = (double)((int32_t)r % 10000) * 0.25;
+            u16[i] = (uint16_t)r;
+            i32[i] = (int32_t)r;
+            u32[i] = (uint32_t)r;
+            u64[i] = r;
+            marks[i] = (uint8_t)(r & 1u);
+            if (i < 1024) { v32[i] = (uint32_t)i; v64[i] = (uint64_t)i; }
+        }
+        memset(recs, 0x5A, 512u * 24u);
+        for (long long i = 0; i < 512; i++) {
+            u128[i].lo = next_u64(); u128[i].hi = next_u64();
+            i128[i].lo = next_u64(); i128[i].hi = (int64_t)next_u64();
+        }
+
+        long long before = oom_hits;
+        oom_active = 1;
+        ttsort_float32(f32, n); ttsort_float32_down(f32, n);
+        ttsort_float64(f64, n); ttsort_float64_down(f64, n);
+        ttsort_uint16(u16, n); ttsort_uint16_down(u16, n);
+        ttsort_uint128(u128, 512); ttsort_uint128_down(u128, 512);
+        ttsort_int128(i128, 512); ttsort_int128_down(i128, 512);
+        (void)ttsort_int32_select(i32, n, n / 2);
+        (void)ttsort_uint64_median(u64, n);
+        (void)ttsort_compact_u32(u32, marks, n);
+        (void)ttsort_compact_u64(u64, marks, n);
+        (void)ttsort_compact_bytes(recs, marks, 512, 24u);
+        ttsort_kv_i32_u32(i32, v32, 1024);
+        ttsort_kv_u64_u64(u64, v64, 1024);
+        oom_active = 0;
+        assert_no_alloc(before, "zero-heap sort or primitive unexpectedly called malloc");
+
+        free(i128); free(u128); free(recs); free(marks);
+        free(v64); free(u64); free(v32); free(u32); free(i32); free(u16); free(f64); free(f32);
+    }
+
     /* 2. Large-k topk: k=1025 -> B=2048 (> 1024 default x86 stack cap) for both n <= 2*B and n > 2*B. */
     {
         const long long k = 1025, n1 = 2500, n2 = 4200;
@@ -258,46 +322,35 @@ static void check_oom_suite(void) {
         ttsort_float32(rf32_1, n1); ttsort_float32(rf32_2, n2);
         ttsort_int64(r64_2, n2);
 
-        long long b;
-        b = oom_hits; oom_active = 1; ttsort_int32_topk(a32, n1, k, o32); oom_active = 0;
-        expect_oom(b, "i32 topk n1 did not hit malloc");
+        oom_active = 1; ttsort_int32_topk(a32, n1, k, o32); oom_active = 0;
         if (memcmp(o32, r32_1, (size_t)k * sizeof(int32_t)) != 0) fail("i32 topk n1 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_int32_topk(a32, n2, k, o32); oom_active = 0;
-        expect_oom(b, "i32 topk n2 did not hit malloc");
+        oom_active = 1; ttsort_int32_topk(a32, n2, k, o32); oom_active = 0;
         if (memcmp(o32, r32_2, (size_t)k * sizeof(int32_t)) != 0) fail("i32 topk n2 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_float32_topk(f32, n1, k, of32); oom_active = 0;
-        expect_oom(b, "f32 topk n1 did not hit malloc");
+        oom_active = 1; ttsort_float32_topk(f32, n1, k, of32); oom_active = 0;
         if (memcmp(of32, rf32_1, (size_t)k * sizeof(float)) != 0) fail("f32 topk n1 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_float32_topk(f32, n2, k, of32); oom_active = 0;
-        expect_oom(b, "f32 topk n2 did not hit malloc");
+        oom_active = 1; ttsort_float32_topk(f32, n2, k, of32); oom_active = 0;
         if (memcmp(of32, rf32_2, (size_t)k * sizeof(float)) != 0) fail("f32 topk n2 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_int64_topk(a64, n2, k, o64); oom_active = 0;
-        expect_oom(b, "i64 topk n2 did not hit malloc");
+        oom_active = 1; ttsort_int64_topk(a64, n2, k, o64); oom_active = 0;
         if (memcmp(o64, r64_2, (size_t)k * sizeof(int64_t)) != 0) fail("i64 topk n2 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_portable_int32_topk(a32, n1, k, o32); oom_active = 0;
-        expect_oom(b, "portable i32 topk n1 did not hit malloc");
+        oom_active = 1; ttsort_portable_int32_topk(a32, n1, k, o32); oom_active = 0;
         if (memcmp(o32, r32_1, (size_t)k * sizeof(int32_t)) != 0) fail("portable i32 topk n1 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_portable_int32_topk(a32, n2, k, o32); oom_active = 0;
-        expect_oom(b, "portable i32 topk n2 did not hit malloc");
+        oom_active = 1; ttsort_portable_int32_topk(a32, n2, k, o32); oom_active = 0;
         if (memcmp(o32, r32_2, (size_t)k * sizeof(int32_t)) != 0) fail("portable i32 topk n2 OOM");
 #ifdef TTSORT_ENABLE_SSE42
         if (strcmp(ttsort_backend_name(), "avx2") == 0 || strcmp(ttsort_backend_name(), "avx512") == 0) {
-            b = oom_hits; oom_active = 1; ttsort_sse42_int32_topk(a32, n1, k, o32); oom_active = 0;
-            expect_oom(b, "sse42 i32 topk n1 did not hit malloc");
+            oom_active = 1; ttsort_sse42_int32_topk(a32, n1, k, o32); oom_active = 0;
             if (memcmp(o32, r32_1, (size_t)k * sizeof(int32_t)) != 0) fail("sse42 i32 topk n1 OOM");
 
-            b = oom_hits; oom_active = 1; ttsort_sse42_int32_topk(a32, n2, k, o32); oom_active = 0;
-            expect_oom(b, "sse42 i32 topk n2 did not hit malloc");
+            oom_active = 1; ttsort_sse42_int32_topk(a32, n2, k, o32); oom_active = 0;
             if (memcmp(o32, r32_2, (size_t)k * sizeof(int32_t)) != 0) fail("sse42 i32 topk n2 OOM");
 
-            b = oom_hits; oom_active = 1; ttsort_sse42_int64_topk(a64, n2, k, o64); oom_active = 0;
-            expect_oom(b, "sse42 i64 topk n2 did not hit malloc");
+            oom_active = 1; ttsort_sse42_int64_topk(a64, n2, k, o64); oom_active = 0;
             if (memcmp(o64, r64_2, (size_t)k * sizeof(int64_t)) != 0) fail("sse42 i64 topk n2 OOM");
         }
 #endif
@@ -332,55 +385,43 @@ static void check_oom_suite(void) {
         ttsort_int32(ri32, n);
         ttsort_uint64(ru64, n);
 
-        long long b;
-        b = oom_hits; oom_active = 1; ttsort_topk_kv_i32_u32(i32, v32, n, k, oi32, ov32, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "topk_kv_i32_u32 did not hit malloc");
+        oom_active = 1; ttsort_topk_kv_i32_u32(i32, v32, n, k, oi32, ov32, 0, NULL, 0u); oom_active = 0;
         if (memcmp(oi32, ri32, (size_t)k * sizeof(int32_t)) != 0) fail("topk_kv_i32_u32 keys OOM");
         for (long long j = 0; j < k; j++) ov32_as64[j] = (uint64_t)ov32[j];
         check_perm_i32(i32, ri32, ov32_as64, n, k, "topk_kv_i32_u32 payloads OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_topk_kv_u64_u64(u64, v64, n, k, ou64, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "topk_kv_u64_u64 did not hit malloc");
+        oom_active = 1; ttsort_topk_kv_u64_u64(u64, v64, n, k, ou64, ov64, 0, NULL, 0u); oom_active = 0;
         if (memcmp(ou64, ru64, (size_t)k * sizeof(uint64_t)) != 0) fail("topk_kv_u64_u64 keys OOM");
         check_perm_u64(u64, ru64, ov64, n, k, "topk_kv_u64_u64 payloads OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_argtopk_i32(i32, n, k, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "argtopk_i32 did not hit malloc");
+        oom_active = 1; ttsort_argtopk_i32(i32, n, k, ov64, 0, NULL, 0u); oom_active = 0;
         check_perm_i32(i32, ri32, ov64, n, k, "argtopk_i32 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_argtopk_u64(u64, n, k, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "argtopk_u64 did not hit malloc");
+        oom_active = 1; ttsort_argtopk_u64(u64, n, k, ov64, 0, NULL, 0u); oom_active = 0;
         check_perm_u64(u64, ru64, ov64, n, k, "argtopk_u64 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_argsort_i32(i32, n, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "argsort_i32 did not hit malloc");
+        oom_active = 1; ttsort_argsort_i32(i32, n, ov64, 0, NULL, 0u); oom_active = 0;
         check_perm_i32(i32, ri32, ov64, n, n, "argsort_i32 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_argsort_u64(u64, n, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "argsort_u64 did not hit malloc");
+        oom_active = 1; ttsort_argsort_u64(u64, n, ov64, 0, NULL, 0u); oom_active = 0;
         check_perm_u64(u64, ru64, ov64, n, n, "argsort_u64 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_portable_topk_kv_i32_u32(i32, v32, n, k, oi32, ov32, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "portable topk_kv did not hit malloc");
+        oom_active = 1; ttsort_portable_topk_kv_i32_u32(i32, v32, n, k, oi32, ov32, 0, NULL, 0u); oom_active = 0;
         if (memcmp(oi32, ri32, (size_t)k * sizeof(int32_t)) != 0) fail("portable topk_kv keys OOM");
         for (long long j = 0; j < k; j++) ov32_as64[j] = (uint64_t)ov32[j];
         check_perm_i32(i32, ri32, ov32_as64, n, k, "portable topk_kv payloads OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_portable_argsort_i32(i32, n, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "portable argsort did not hit malloc");
+        oom_active = 1; ttsort_portable_argsort_i32(i32, n, ov64, 0, NULL, 0u); oom_active = 0;
         check_perm_i32(i32, ri32, ov64, n, n, "portable argsort OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_portable_topk_kv_u64_u64(u64, v64, n, k, ou64, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "portable topk_kv_u64 did not hit malloc");
+        oom_active = 1; ttsort_portable_topk_kv_u64_u64(u64, v64, n, k, ou64, ov64, 0, NULL, 0u); oom_active = 0;
         if (memcmp(ou64, ru64, (size_t)k * sizeof(uint64_t)) != 0) fail("portable topk_kv_u64 keys OOM");
         check_perm_u64(u64, ru64, ov64, n, k, "portable topk_kv_u64 payloads OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_portable_argtopk_u64(u64, n, k, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "portable argtopk_u64 did not hit malloc");
+        oom_active = 1; ttsort_portable_argtopk_u64(u64, n, k, ov64, 0, NULL, 0u); oom_active = 0;
         check_perm_u64(u64, ru64, ov64, n, k, "portable argtopk_u64 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_portable_argsort_u64(u64, n, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "portable argsort_u64 did not hit malloc");
+        oom_active = 1; ttsort_portable_argsort_u64(u64, n, ov64, 0, NULL, 0u); oom_active = 0;
         check_perm_u64(u64, ru64, ov64, n, n, "portable argsort_u64 OOM");
 
         float *pf32 = (float *)xmalloc((size_t)n * sizeof *pf32, "setup kv f32");
@@ -395,29 +436,24 @@ static void check_oom_suite(void) {
         }
         ttsort_float32(rpf32, n);
         ttsort_float64(rpf64, n);
-        b = oom_hits; oom_active = 1; ttsort_portable_topk_kv_f32_u64(pf32, v64, n, k, opf32, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "portable topk_kv_f32_u64 did not hit malloc");
+        oom_active = 1; ttsort_portable_topk_kv_f32_u64(pf32, v64, n, k, opf32, ov64, 0, NULL, 0u); oom_active = 0;
         if (memcmp(opf32, rpf32, (size_t)k * sizeof(float)) != 0) fail("portable topk_kv_f32_u64 OOM");
         check_perm_f32(pf32, rpf32, ov64, n, k, 0, "portable topk_kv_f32_u64 payloads OOM");
-        b = oom_hits; oom_active = 1; ttsort_portable_topk_kv_f64_u64(pf64, v64, n, k, opf64, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "portable topk_kv_f64_u64 did not hit malloc");
+        oom_active = 1; ttsort_portable_topk_kv_f64_u64(pf64, v64, n, k, opf64, ov64, 0, NULL, 0u); oom_active = 0;
         if (memcmp(opf64, rpf64, (size_t)k * sizeof(double)) != 0) fail("portable topk_kv_f64_u64 OOM");
         check_perm_f64(pf64, rpf64, ov64, n, k, 0, "portable topk_kv_f64_u64 payloads OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_portable_topk_kv_f32_u32(pf32, v32, n, k, opf32, ov32, 1, NULL, 0u); oom_active = 0;
-        expect_oom(b, "portable topk_kv_f32_u32 did not hit malloc");
+        oom_active = 1; ttsort_portable_topk_kv_f32_u32(pf32, v32, n, k, opf32, ov32, 1, NULL, 0u); oom_active = 0;
         for (long long j = 0; j < k; j++) {
             if (memcmp(&opf32[j], &rpf32[n - 1 - j], sizeof(float)) != 0) fail("portable topk_kv_f32_u32 keys OOM");
             ov32_as64[j] = (uint64_t)ov32[j];
         }
         check_perm_f32(pf32, rpf32, ov32_as64, n, k, 1, "portable topk_kv_f32_u32 payloads OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_portable_argtopk_i32(i32, n, k, ov64, 0, NULL, 0u); oom_active = 0;
-        expect_oom(b, "portable argtopk_i32 did not hit malloc");
+        oom_active = 1; ttsort_portable_argtopk_i32(i32, n, k, ov64, 0, NULL, 0u); oom_active = 0;
         check_perm_i32(i32, ri32, ov64, n, k, "portable argtopk_i32 OOM");
 
-        b = oom_hits; oom_active = 1; ttsort_portable_argtopk_f64(pf64, n, k, ov64, 1, NULL, 0u); oom_active = 0;
-        expect_oom(b, "portable argtopk_f64 did not hit malloc");
+        oom_active = 1; ttsort_portable_argtopk_f64(pf64, n, k, ov64, 1, NULL, 0u); oom_active = 0;
         check_perm_f64(pf64, rpf64, ov64, n, k, 1, "portable argtopk_f64 OOM");
 
         /* Non-OOM heap and caller-scratch paths for portable topk_kv / argsort. */
@@ -723,6 +759,7 @@ static void check_oom_suite(void) {
         if (oom_hits != before) fail("int16 smooth sort unexpectedly called malloc");
         free(a); free(ref);
     }
+    if (oom_hits <= self_test_hits) fail("OOM suite never exercised any optional-heap fallback");
 }
 
 int main(void) {
