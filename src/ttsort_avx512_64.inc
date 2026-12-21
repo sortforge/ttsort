@@ -435,13 +435,6 @@ TTSORT_NOINLINE static void A564_FN(merge_64to128)(A512_64_TY *x, long long n) {
     A564_FN(vtail_masked)(x, n);
 }
 
-TTSORT_NOINLINE static void A564_FN(vmerge8_transpose_ip)(A512_64_TY *x, int down) {
-    __m512i r0=LOAD512(x+0),  r1=LOAD512(x+8),  r2=LOAD512(x+16), r3=LOAD512(x+24);
-    __m512i r4=LOAD512(x+32), r5=LOAD512(x+40), r6=LOAD512(x+48), r7=LOAD512(x+56);
-    A564_VMERGE8_REG(r0, r1, r2, r3, r4, r5, r6, r7);
-    TT512_64_TRANSPOSE_8X8_STORE_IP(x, r0, r1, r2, r3, r4, r5, r6, r7, down);
-}
-
 TTSORT_NOINLINE static void A564_FN(vmerge16_transpose_ip)(A512_64_TY *x, int down) {
     __m512i a0=LOAD512(x+0),   a1=LOAD512(x+8),   a2=LOAD512(x+16),  a3=LOAD512(x+24);
     __m512i a4=LOAD512(x+32),  a5=LOAD512(x+40),  a6=LOAD512(x+48),  a7=LOAD512(x+56);
@@ -456,7 +449,6 @@ TTSORT_NOINLINE static void A564_FN(vmerge16_transpose_ip)(A512_64_TY *x, int do
 }
 
 static void A564_FN(vmerge_transpose_ip)(A512_64_TY *x, long long M, int down) {
-    if (M == 8)  { A564_FN(vmerge8_transpose_ip)(x, down); return; }
     if (M == 16) { A564_FN(vmerge16_transpose_ip)(x, down); return; }
     if (M == 32) {
         for (int i = 0; i < 128; i += 8) {
