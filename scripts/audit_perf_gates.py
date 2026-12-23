@@ -99,10 +99,18 @@ A64_Q_SPILL_CEILING_RULES: list[tuple[re.Pattern[str], int, str]] = [
     (re.compile(r"^ttn16_r1_4st16$"), 8, "NEON int16 r1_4st16 16-reg 4-stage pass"),
     (re.compile(r"^ttn16_V_256$"), 4, "NEON int16 fused V_256"),
     (re.compile(r"^ttn32(?:_u)?_sort_64$"), 2, "NEON 32-bit 16-reg sort_64"),
+    (re.compile(r"^ttsort_(?:neon|portable)_(?:s128|kv32|kv64|kv3264)_v(?:f4_4_reg|f4_4_blk|m4_2|s8)$"), 32, "two-register-row VPM kernel"),
+    # GCC 13 stays within 48. Clang 18 spills more of the 16-row windows.
+    (re.compile(r"^ttsort_(?:neon|portable)_(?:s128|kv32|kv64|kv3264)_vm4_4$"), 112, "two-register-row column merge"),
+    (re.compile(r"^ttsort_(?:neon|portable)_(?:s128|kv32|kv64|kv3264)_vs16$"), 136, "two-register-row column sort"),
 ]
 
 # 2-address SSE4.2 prefixes where a few movdqa stack reloads are expected on 16-reg ISAs.
 RELAXED_VEC_PREFIXES = ("tts32_", "tts64_")
+
+# 128-bit elements and key-value pairs take two registers per row, so the 7- to 13-row VPM windows cannot stay
+# in 16 registers. These kernels are checked against ceilings below instead of zero.
+PAIR_ROW_KERNEL_RE = re.compile(r"^ttsort_[a-z0-9]+_(?:s128|kv32|kv64|kv3264)_v(?:f4_4_reg|f4_4_blk|m4_2|m4_4|s8|s16)$")
 
 # Per-pattern ceilings (max_vec_stack_ops, max_gpr_stack_ops), calibrated across GCC 13/14 and Clang 18-23.
 CEILING_RULES: list[tuple[re.Pattern[str], int, int, str]] = [
@@ -112,6 +120,15 @@ CEILING_RULES: list[tuple[re.Pattern[str], int, int, str]] = [
     (re.compile(r"^ttsort_avx512_select(?:16|32|64)_onehot$"), 288, 68, "AVX-512 one-hot selection"),
     (re.compile(r"^ttsort_avx2_select(?:32|64)_onehot$"), 368, 60, "AVX2 one-hot selection"),
     (re.compile(r"^ttsort_sse42_select(?:32|64)_4b$"), 48, 85, "SSE4.2 4-bit bit-sliced selection"),
+    (re.compile(r"^ttsort_avx512_s128_v(?:f4_4_reg|f4_4_blk|m4_2|m4_4|s8|s16)$"), 4, 40, "AVX-512 128-bit VPM kernel"),
+    (re.compile(r"^ttsort_(?:avx2|sse42|portable)_s128_vf4_4_(?:reg|blk)$"), 48, 60, "16-reg 128-bit streaming merge"),
+    (re.compile(r"^ttsort_(?:avx2|sse42|portable)_s128_v(?:m4_2|m4_4|s8)$"), 84, 60, "16-reg 128-bit column merge"),
+    (re.compile(r"^ttsort_(?:avx2|sse42|portable)_s128_vs16$"), 168, 60, "16-reg 128-bit column sort"),
+    # Key and value rows are addressed separately, so Clang keeps more row pointers on the stack.
+    (re.compile(r"^ttsort_avx512_kv(?:32|64|3264)_v(?:f4_4_reg|f4_4_blk|m4_2|m4_4|s8|s16)$"), 4, 112, "AVX-512 key-value VPM kernel"),
+    (re.compile(r"^ttsort_(?:avx2|sse42)_kv(?:32|64|3264)_vf4_4_(?:reg|blk)$"), 48, 112, "16-reg key-value streaming merge"),
+    (re.compile(r"^ttsort_(?:avx2|sse42)_kv(?:32|64|3264)_v(?:m4_2|m4_4|s8)$"), 56, 112, "16-reg key-value column merge"),
+    (re.compile(r"^ttsort_(?:avx2|sse42)_kv(?:32|64|3264)_vs16$"), 120, 112, "16-reg key-value column sort"),
 ]
 
 # Expected kernel families that must appear in known backend object files (prevents silent skips).
@@ -182,8 +199,11 @@ def audit_disasm(label: str, disasm: str) -> tuple[bool, list[str], int]:
             for ln in lines:
                 if A64_STACK_MEM_RE.search(ln) and A64_MEM_OP_RE.search(ln) and A64_QREG_RE.search(ln):
                     q_ops += 1
-            if name in A64_STRICT_ZERO_Q_SPILL_NAMES or any(
-                name.endswith(sfx) for sfx in A64_STRICT_ZERO_Q_SPILL_SUFFIXES
+            relaxed = name.startswith(RELAXED_VEC_PREFIXES) or any(
+                pat.search(name) for pat, _, _ in A64_Q_SPILL_CEILING_RULES
+            )
+            if name in A64_STRICT_ZERO_Q_SPILL_NAMES or (
+                not relaxed and any(name.endswith(sfx) for sfx in A64_STRICT_ZERO_Q_SPILL_SUFFIXES)
             ):
                 checked += 1
                 if q_ops > 0:
@@ -245,6 +265,7 @@ def audit_disasm(label: str, disasm: str) -> tuple[bool, list[str], int]:
         # Gate 1: strict 0 vector stack ops on AVX2/AVX-512 core leaves & VPM loops.
         if (
             not name.startswith(RELAXED_VEC_PREFIXES)
+            and not PAIR_ROW_KERNEL_RE.match(name)
             and any(name.endswith(sfx) for sfx in STRICT_ZERO_VEC_SPILL_SUFFIXES)
         ):
             checked += 1

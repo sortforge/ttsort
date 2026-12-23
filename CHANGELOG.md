@@ -5,6 +5,10 @@
 - Sped up selection and compaction. Selection counts ranks with carry-save adders, and compaction moves wider blocks per step.
 - Selection clears the stack area where its kernels spill registers. This lowers what is left on the stack but does not remove all of it.
 - Added a portable build to the test and coverage targets.
+- Sped up key-value sorts, argsort, and top-k. Key-value sorts merge whole columns of registers at once, and top-k folds wider blocks.
+- 32-bit argsort sorts packed key and index words inside the output array and needs no scratch or allocation for n up to 2^32.
+- Key-value sorts and key-value top-k clear the stack area where their kernels spill registers.
+- Added a sanitizer run of the whole suite with stack limits below 4096 bytes.
 
 ## 0.3.1 - 2026-12-21
 

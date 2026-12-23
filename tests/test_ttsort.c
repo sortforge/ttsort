@@ -641,8 +641,94 @@ static void check_select(void) {
     }                                                                             \
 } while (0)
 
+/* k above 100: column folds, padded blocks, and the heap or in-place fallbacks for wide blocks. */
+static void check_topk_large_k(void) {
+    const long long ns[] = { 66, 100, 130, 176, 177, 192, 200, 256, 300, 700, 1024, 3000, 10000 };
+    const long long ks[] = { 65, 101, 128, 129, 200, 256, 500, 1000, 2000, 5000 };
+    for (size_t ni = 0; ni < sizeof(ns) / sizeof(ns[0]); ni++) {
+        long long n = ns[ni];
+        int32_t *x = (int32_t *)malloc((size_t)n * sizeof *x), *r = (int32_t *)malloc((size_t)n * sizeof *r);
+        int32_t *o = (int32_t *)malloc((size_t)n * sizeof *o);
+        int64_t *x64 = (int64_t *)malloc((size_t)n * sizeof *x64), *r64 = (int64_t *)malloc((size_t)n * sizeof *r64);
+        int64_t *o64 = (int64_t *)malloc((size_t)n * sizeof *o64);
+        uint32_t *u = (uint32_t *)malloc((size_t)n * sizeof *u), *uo = (uint32_t *)malloc((size_t)n * sizeof *uo);
+        float *f = (float *)malloc((size_t)n * sizeof *f), *fo = (float *)malloc((size_t)n * sizeof *fo);
+        if (!x || !r || !o || !x64 || !r64 || !o64 || !u || !uo || !f || !fo) fail("topk large k oom", n);
+        for (long long i = 0; i < n; i++) {
+            uint64_t v = xorshift64();
+            x[i] = r[i] = (i & 7) ? (int32_t)v : (int32_t)(v & 3u);
+            x64[i] = r64[i] = (i & 7) ? (int64_t)v : (int64_t)(v & 3u);
+        }
+        qsort(r, (size_t)n, sizeof *r, cmp_i32_asc);
+        qsort(r64, (size_t)n, sizeof *r64, cmp_i64_asc);
+        for (size_t ki = 0; ki < sizeof(ks) / sizeof(ks[0]) && ks[ki] <= n; ki++) {
+            long long k = ks[ki];
+            ttsort_int32_topk(x, n, k, o);
+            if (memcmp(o, r, (size_t)k * sizeof *o) != 0) fail("int32_topk large k", k);
+            ttsort_int32_topk_largest(x, n, k, o);
+            for (long long j = 0; j < k; j++) if (o[j] != r[n - 1 - j]) fail("int32_topk_largest large k", k);
+            for (long long i = 0; i < n; i++) { u[i] = (uint32_t)x[i] ^ 0x80000000u; f[i] = (float)(x[i] >> 8); }
+            ttsort_uint32_topk(u, n, k, uo);
+            ttsort_float32_topk(f, n, k, fo);
+            for (long long j = 0; j < k; j++) {
+                if (uo[j] != ((uint32_t)r[j] ^ 0x80000000u)) fail("uint32_topk large k", k);
+                if (fo[j] != (float)(r[j] >> 8)) fail("float32_topk large k", k);
+            }
+            ttsort_int64_topk(x64, n, k, o64);
+            if (memcmp(o64, r64, (size_t)k * sizeof *o64) != 0) fail("int64_topk large k", k);
+            ttsort_int64_topk_largest(x64, n, k, o64);
+            for (long long j = 0; j < k; j++) if (o64[j] != r64[n - 1 - j]) fail("int64_topk_largest large k", k);
+        }
+        free(x); free(r); free(o); free(x64); free(r64); free(o64); free(u); free(uo); free(f); free(fo);
+    }
+}
+
+/* Puts the k smallest keys in one column of a 4, 8 or 16-lane layout and splits them about evenly between
+ * the first 2^j rows and the next, so a column sort or fold that misplaces a middle row drops one of them. */
+static void check_topk_split_column(void) {
+    enum { NMAX = 4 * 512 * 16 + 3 };
+    int32_t *x = (int32_t *)malloc(NMAX * sizeof *x), *o = (int32_t *)malloc(512 * sizeof *o);
+    int64_t *x64 = (int64_t *)malloc(NMAX * sizeof *x64), *o64 = (int64_t *)malloc(512 * sizeof *o64);
+    if (!x || !o || !x64 || !o64) fail("topk split column oom", NMAX);
+    for (int rows = 16; rows <= 512; rows *= 2) {
+        for (int w = 4; w <= 16; w *= 2) {
+            for (int c = rows / 2 - 3; c <= rows / 2 + 3; c++) {
+                for (int k = rows - 2; k <= rows; k++) {
+                    int n = 4 * rows * w + 3, row[1024];
+                    for (int i = 0; i < n; i++) x[i] = 1000 + (int32_t)(xorshift64() >> 34);
+                    for (int i = 0; i < 2 * rows; i++) row[i] = i;
+                    for (int i = 0; i < 2 * rows; i++) {
+                        int lo = i < rows ? 0 : rows, j = lo + (int)(xorshift64() % (uint64_t)rows), t = row[i];
+                        row[i] = row[j]; row[j] = t;
+                    }
+                    for (int i = 0; i < k; i++) x[row[i < c ? i : rows + i - c] * w] = (i * 5) % k;
+                    if (k % 5 == 0) for (int i = 0; i < k; i++) x[row[i < c ? i : rows + i - c] * w] = i;
+                    for (int i = 0; i < n; i++) x64[i] = (int64_t)x[i] * 4294967297LL;
+                    ttsort_int32_topk(x, n, k, o);
+                    ttsort_int64_topk(x64, n, k, o64);
+                    for (int i = 0; i < k; i++) {
+                        if (o[i] != i) fail("int32_topk split column", k);
+                        if (o64[i] != (int64_t)i * 4294967297LL) fail("int64_topk split column", k);
+                    }
+                    for (int i = 0; i < n; i++) { x[i] = -x[i]; x64[i] = -x64[i]; }
+                    ttsort_int32_topk_largest(x, n, k, o);
+                    ttsort_int64_topk_largest(x64, n, k, o64);
+                    for (int i = 0; i < k; i++) {
+                        if (o[i] != -i) fail("int32_topk_largest split column", k);
+                        if (o64[i] != -(int64_t)i * 4294967297LL) fail("int64_topk_largest split column", k);
+                    }
+                }
+            }
+        }
+    }
+    free(x); free(o); free(x64); free(o64);
+}
+
 static void check_kv_and_topk_kv(void) {
-    long long sizes[] = { 0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 63, 64, 127, 128, 255, 256, 761, 1024, 2048 };
+    long long sizes[] = { 0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 63, 64, 127, 128, 255, 256, 761, 1024, 2048, 3000, 4096, 10000,
+                          5, 12, 20, 24, 40, 48, 55, 60, 80, 96, 100, 120, 160, 180, 192, 200, 240, 300, 384, 439,
+                          440, 500, 512, 513, 671, 672, 700, 768, 900, 1000, 1400, 1500, 1536, 1800, 2047, 2049, 2600,
+                          2700, 3072, 3711, 3712, 4000, 4097, 5000, 8193 };
     for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
         long long n = sizes[si];
         int32_t  *ki32 = (int32_t *)calloc((size_t)(n + 1), sizeof(int32_t));
@@ -679,7 +765,7 @@ static void check_kv_and_topk_kv(void) {
         CHECK_KV_SORT(ttsort_kv_f32_u64, kf32, orig_f32, v64, uint64_t, memcmp(&orig_f32[v64[i]], &kf32[i], 4) == 0, "kv_f32_u64");
 
         /* topk_kv: 32+32 and 64-bit pairs x largest in {0,1} x k in {1..64}, including unaligned scratch. */
-        if (n > 0) {
+        if (n > 0 && si < 23) { /* the lengths after the first 23 are for the sorts */
             for (long long i = 0; i < n; i++) { v32[i] = (uint32_t)i; v64[i] = (uint64_t)i; }
             long long ks[] = { 1, 2, 3, 4, 8, 16, 32, 48, 64 };
             for (size_t ki = 0; ki < sizeof(ks) / sizeof(ks[0]); ki++) {
@@ -905,7 +991,7 @@ static void check_api_symmetry_and_arg(void) {
     if (ttsort_float32_median(NULL, 0) != 0.0f || ttsort_float64_median(NULL, 0) != 0.0)
         fail("empty f32/f64 median", 0);
 
-    long long sizes[] = { 0, 1, 2, 7, 16, 33, 64, 129, 257, 300 };
+    long long sizes[] = { 0, 1, 2, 7, 16, 33, 64, 129, 257, 300, 1100 };
     for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
         long long n = sizes[si];
         size_t sz = (size_t)(n > 0 ? n : 1);
@@ -951,7 +1037,7 @@ static void check_api_symmetry_and_arg(void) {
             if (memcmp(&mf64, &sf64[(n - 1) / 2], 8) != 0) fail("float64_median", n);
 
             /* Unsigned and float topk / topk_largest across k = 1..129. */
-            long long ks[] = { 1, 2, 3, 4, 8, 16, 32, 65, 129 };
+            long long ks[] = { 1, 2, 3, 4, 8, 16, 32, 33, 48, 64, 65, 129 };
             for (size_t ki = 0; ki < sizeof(ks) / sizeof(ks[0]); ki++) {
                 if (ki > 0 && ks[ki - 1] >= n) break;
                 long long k = ks[ki] < n ? ks[ki] : n;
@@ -2208,6 +2294,8 @@ int main(void) {
     check_topk_kv_median();
     check_compact();
     check_select();
+    check_topk_large_k();
+    check_topk_split_column();
     check_kv_and_topk_kv();
     check_int16_and_int128();
     check_api_symmetry_and_arg();

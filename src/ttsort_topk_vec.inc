@@ -121,6 +121,7 @@ TTSORT_NOINLINE static void TK_FN(tk_small_fallback)(const TOPK_TY *x, long long
     TOPK_SORT_FULL(tk_tmp, n);
     TK_FN(tk_out_copy)(out, tk_tmp, k, xormask, is_float);
     ttsort_secure_zero(tk_tmp, (size_t)n * sizeof *tk_tmp);
+    TTSORT_WIPE_OS();
 }
 
 /* Pad tail into pre-flipped, xormask-applied integer space (TOPK_MAX sentinel). */
@@ -138,6 +139,7 @@ TTSORT_NOINLINE static void TK_FN(tk_finish_out)(TOPK_TY *acc, long long acc_n, 
     TOPK_SORT_POW2_ASC(acc, acc_n);
     TK_FN(tk_out_copy)(out, acc, k, xormask, is_float);
     ttsort_secure_zero(acc, (size_t)acc_n * sizeof *acc);
+    TTSORT_WIPE_OS();
 }
 
 #ifdef TOPK_PUB_F_SMALL
@@ -862,6 +864,7 @@ TTSORT_NOINLINE static void TK_FN(tk_k16)(const TOPK_TY *x, long long n, long lo
         ttsort_secure_zero(tail, sizeof tail);
     }
     TK_FN(tk_finish_out)(acc, 16 * TK_W, k, out, xormask, is_float);
+    if (TTSORT_MAX_STACK_BYTES < 4096 || n >= 4096) ttsort_wipe_spills_1024();
 }
 #endif
 #else
@@ -998,6 +1001,7 @@ TTSORT_NOINLINE static void TK_FN(tk_k16)(const TOPK_TY *x, long long n, long lo
     }
     ttsort_secure_zero(ev, sizeof ev);
     TK_FN(tk_finish_out)(acc, 16 * TK_W, k, out, xormask, is_float);
+    if (TTSORT_MAX_STACK_BYTES < 4096 || n >= 4096) ttsort_wipe_spills_1024();
 }
 #endif
 #endif
@@ -1144,7 +1148,27 @@ TTSORT_NOINLINE static void TK_FN(tk_k32_tail)(const TOPK_TY *x, long long i, lo
     TK_FN(tk_vs16_copy)(tail + 16 * TK_W, blk + 16 * TK_W, TOPK_MASK_ZERO);
     TK_FN(tk_m32_min_acc_v32)(blk, acc);
     ttsort_secure_zero(tail, sizeof tail);
+    TTSORT_WIPE_OS();
 }
+
+#ifdef TOPK_REGS_32
+/* With 32 registers the folds spill little, just below the caller's frame. The final sort spills
+ * below a wiped 2 KiB buffer of its own. */
+TTSORT_NOINLINE static void TK_FN(tk_k32_wipe)(void) {
+    unsigned char below[2688];
+    ttsort_secure_zero(below, 640);
+    ttsort_secure_zero(below + 2176, 512);
+}
+#endif
+
+#if defined(__AVX2__) && !defined(TOPK_REGS_32) && !defined(__OPTIMIZE_SIZE__)
+/* What a sort of up to 256 elements spills with 16 registers, when it keeps no buffer. */
+#define TK_NEAR_WIPE
+TTSORT_NOINLINE static void TK_FN(tk_near_wipe)(void) {
+    unsigned char below[sizeof(TOPK_TY) == 4 ? 640 : 768];
+    ttsort_secure_zero(below, sizeof below);
+}
+#endif
 
 TTSORT_NOINLINE static void TK_FN(tk_k32)(const TOPK_TY *x, long long n, long long k,
                                           TOPK_TY *out, TOPK_UTY xormask, int is_float) {
@@ -1179,6 +1203,14 @@ TTSORT_NOINLINE static void TK_FN(tk_k32)(const TOPK_TY *x, long long n, long lo
     }
     ttsort_secure_zero(blk, sizeof blk);
     TK_FN(tk_finish_out)(acc, 32 * TK_W, k, out, xormask, is_float);
+#ifdef TOPK_REGS_32
+    TK_FN(tk_k32_wipe)();
+#else
+#ifdef TK_NEAR_WIPE
+    if (!(n & (32 * TK_W - 1))) { TK_FN(tk_near_wipe)(); return; }
+#endif
+    ttsort_wipe_spills_2048(); /* a partial last block has a buffer and spills below it */
+#endif
 }
 #endif /* TTSORT_MAX_STACK_BYTES >= 8192 */
 
@@ -1234,6 +1266,7 @@ TTSORT_NOINLINE static void TK_FN(tk_k64_tail)(const TOPK_TY *x, long long i, lo
     TK_FN(tk_sort64_blk)(tail, blk, TOPK_MASK_ZERO, 0);
     TK_FN(tk_fold64)(blk, acc);
     ttsort_secure_zero(tail, sizeof tail);
+    ttsort_wipe_spills_1024(); /* below tail, where the caller's wipe does not reach */
 }
 
 TTSORT_NOINLINE static void TK_FN(tk_k64)(const TOPK_TY *x, long long n, long long k,
@@ -1281,6 +1314,17 @@ TTSORT_NOINLINE static void TK_FN(tk_inplace)(const TOPK_TY *x, long long n, lon
     }
 }
 
+/* Wipe what the last sort of n elements spilled below the caller's frame. From 65 to 256 elements
+ * the sort may keep a buffer in its own frame, so its spills sit further down. On AVX2 it does so
+ * only for lengths padded to 192 or 256. */
+TK_AINLINE void TK_FN(tk_sort_wipe)(long long n) {
+#ifdef TK_NEAR_WIPE
+    if (n > 64 && (n <= 176 || n == 192 || n == 256)) { TK_FN(tk_near_wipe)(); return; }
+#endif
+    if (n > 256)     ttsort_wipe_spills_1024();
+    else if (n > 64) ttsort_wipe_spills_2048();
+}
+
 /* General fallback for k > 32 (shared by int and float). */
 TTSORT_NOINLINE static void TK_FN(tk_general)(const TOPK_TY *x, long long n, long long k,
                                               TOPK_TY *out, TOPK_UTY xormask, int is_float) {
@@ -1302,6 +1346,7 @@ TTSORT_NOINLINE static void TK_FN(tk_general)(const TOPK_TY *x, long long n, lon
         TK_FN(tk_out_copy)(out, tmp, k, xormask, is_float);
         if (tmp != stack_buf) ttsort_free_zero(tmp, (size_t)n * sizeof *tmp);
         else ttsort_secure_zero(stack_buf, (size_t)n * sizeof *tmp);
+        TK_FN(tk_sort_wipe)(n);
         return;
     }
     TOPK_TY *acc = (!ov && B <= TOPK_STACK_MAX_B)
@@ -1330,6 +1375,174 @@ TTSORT_NOINLINE static void TK_FN(tk_general)(const TOPK_TY *x, long long n, lon
     TK_FN(tk_out_copy)(out, acc, k, xormask, is_float);
     if (acc != stack_buf) ttsort_free_zero(acc, (size_t)(2 * B) * sizeof *acc);
     else ttsort_secure_zero(stack_buf, (size_t)(2 * B) * sizeof *acc);
+    TK_FN(tk_sort_wipe)(n);
+}
+
+/* k > 32 with x86 vectors: every column of a rows * TK_W accumulator keeps its own k smallest
+ * elements. The accumulator holds up to TK_COL_ROWS rows and an incoming block up to
+ * TK_COL_BLK_ROWS, which together stay within three quarters of the stack bound. */
+#if defined(__AVX2__) && TTSORT_MAX_STACK_BYTES >= 32768
+#define TK_COL_BLK_ROWS (8192 / (TOPK_LANES * (int)sizeof(TOPK_TY)))
+#define TK_COL_ROWS (2 * TK_COL_BLK_ROWS)
+#elif defined(__AVX2__) && !defined(TOPK_REGS_32) && TTSORT_MAX_STACK_BYTES >= 16384
+#define TK_COL_ROWS 128
+#define TK_COL_BLK_ROWS 128
+#elif defined(__AVX2__) && !defined(TOPK_REGS_32) && TTSORT_MAX_STACK_BYTES >= 8192
+#define TK_COL_ROWS 64
+#define TK_COL_BLK_ROWS 64
+#endif
+#ifdef TK_COL_ROWS
+/* Fold a block with sorted columns into acc, whose columns are sorted, and sort acc again.
+ * The block has rows rows, or half as many when half is set. */
+TTSORT_NOINLINE static void TK_FN(tk_cols_fold)(TOPK_TY *acc, const TOPK_TY *blk, long long rows, int half) {
+    long long q = (rows >> 2) * TK_W;
+    const TOPK_TY *r = blk + (rows - 1) * TK_W;
+    for (long long i = 0; i < q; i += TK_W) {
+        TOPK_VEC a = TOPK_LOAD(acc + i), b = TOPK_LOAD(acc + q + i);
+        TOPK_VEC c = TOPK_LOAD(acc + 2 * q + i), d = TOPK_LOAD(acc + 3 * q + i);
+        if (!half) { TOPK_VMIN(a, TOPK_LOAD(r - i)); TOPK_VMIN(b, TOPK_LOAD(r - q - i)); }
+        TOPK_VMIN(c, TOPK_LOAD(r - 2 * q - i)); TOPK_VMIN(d, TOPK_LOAD(r - 3 * q - i));
+        TOPK_MM(a, c); TOPK_MM(b, d); TOPK_MM(a, b); TOPK_MM(c, d);
+        TOPK_STORE(acc + i, a); TOPK_STORE(acc + q + i, b);
+        TOPK_STORE(acc + 2 * q + i, c); TOPK_STORE(acc + 3 * q + i, d);
+    }
+    long long s = rows >> 2;
+#ifndef TOPK_REGS_32
+    while (s >= 32) {
+        q = (s >> 2) * TK_W;
+        for (long long t = 0; t < rows; t += s) {
+            TOPK_TY *p = acc + t * TK_W;
+            for (long long i = 0; i < q; i += TK_W) {
+                TOPK_VEC a = TOPK_LOAD(p + i), b = TOPK_LOAD(p + q + i);
+                TOPK_VEC c = TOPK_LOAD(p + 2 * q + i), d = TOPK_LOAD(p + 3 * q + i);
+                TOPK_MM(a, c); TOPK_MM(b, d); TOPK_MM(a, b); TOPK_MM(c, d);
+                TOPK_STORE(p + i, a); TOPK_STORE(p + q + i, b);
+                TOPK_STORE(p + 2 * q + i, c); TOPK_STORE(p + 3 * q + i, d);
+            }
+        }
+        s >>= 2;
+    }
+    if (s == 8) { for (long long t = 0; t < rows; t += 8) TK_FN(tk_v8_mem)(acc + t * TK_W); return; }
+    for (long long t = 0; t < rows; t += 16) TK_FN(tk_v16_inplace)(acc + t * TK_W);
+#else
+    if (s == 64) {
+        for (long long t = 0; t < rows; t += 64) {
+            TOPK_TY *p = acc + t * TK_W;
+            for (long long i = 0; i < 32 * TK_W; i += TK_W) {
+                TOPK_VEC a = TOPK_LOAD(p + i), b = TOPK_LOAD(p + 32 * TK_W + i);
+                TOPK_MM(a, b);
+                TOPK_STORE(p + i, a); TOPK_STORE(p + 32 * TK_W + i, b);
+            }
+        }
+    }
+    for (long long t = 0; t < rows; t += 32) TK_FN(tk_v32_inplace)(acc + t * TK_W);
+#endif
+}
+
+/* The final sort keeps a wiped 4 KiB buffer in its frame and spills registers below it. */
+TTSORT_NOINLINE static void TK_FN(tk_cols_wipe)(void) {
+    unsigned char below[4096 + 1536];
+    unsigned char *p = below;
+    TK_HIDE_I(p);
+    ttsort_secure_zero(p, 1536);
+}
+
+TTSORT_UNUSED TTSORT_NOINLINE static void TK_FN(tk_cols)(const TOPK_TY *x, long long n, long long k, TOPK_TY *out,
+                                           TOPK_UTY xormask, int is_float, long long rows) {
+    TTSORT_ALIGN64 TOPK_TY buf[(TK_COL_ROWS + TK_COL_BLK_ROWS) * TOPK_LANES];
+    const long long blk_rows = rows < TK_COL_BLK_ROWS ? rows : TK_COL_BLK_ROWS;
+    const long long B = rows * TK_W, C = blk_rows * TK_W;
+    TOPK_TY *blk = buf + B;
+    TK_FN(tk_in_copy)(buf, x, B, xormask, is_float);
+    TK_FN(vpm_vsort)(buf, rows);
+    for (long long pos = B; pos < n; pos += C) {
+        const long long len = n - pos < C ? n - pos : C;
+        TK_FN(tk_in_copy)(blk, x + pos, len, xormask, is_float);
+        TK_NO_AUTOVEC
+        for (long long i = len; i < C; i++) blk[i] = TOPK_MAX;
+        TK_FN(vpm_vsort)(blk, blk_rows);
+        TK_FN(tk_cols_fold)(buf, blk, rows, blk_rows < rows);
+    }
+    TOPK_SORT_FULL(buf, B);
+    TK_FN(tk_out_copy)(out, buf, k, xormask, is_float);
+    ttsort_secure_zero(buf, (size_t)(B + C) * sizeof *buf);
+    ttsort_wipe_spills_2048();
+    TK_FN(tk_cols_wipe)();
+}
+#endif
+
+/* Block steps for the packed key-value top-k in ttsort_kv.inc, named after the public symbol.
+ * acc and blk hold rows * TK_W elements in ascending signed order. */
+#define TK_STEP_FN(name) TK_CAT(TOPK_PUB_SMALL, name)
+
+/* Sort every column of a block of 16 to 256 rows, a power of two, and fold one block into acc so that each
+ * column of acc keeps its smallest elements in order. blk is clobbered. */
+#if TTSORT_MAX_STACK_BYTES >= 4096
+TTSORT_UNUSED static void TK_STEP_FN(rows_init)(TOPK_TY *acc, int rows) {
+#if defined(TOPK_REGS_32) && TTSORT_MAX_STACK_BYTES >= 16384
+    if (rows == 64) { TK_FN(tk_sort64_blk)(acc, acc, TOPK_MASK_ZERO, 0); return; }
+#endif
+#ifdef TK_COL_ROWS
+    if (rows >= 64) { TK_FN(vpm_vsort)(acc, rows); return; }
+#endif
+    TK_FN(tk_vs16_copy)(acc, acc, TOPK_MASK_ZERO);
+#if TTSORT_MAX_STACK_BYTES >= 8192
+    if (rows == 32) {
+        TK_FN(tk_vs16_copy)(acc + 16 * TK_W, acc + 16 * TK_W, TOPK_MASK_ZERO);
+        TK_FN(tk_m32_inplace)(acc);
+    }
+#endif
+    (void)rows;
+}
+TTSORT_UNUSED static void TK_STEP_FN(rows_fold)(TOPK_TY *acc, TOPK_TY *blk, int rows) {
+#if defined(TOPK_REGS_32) && TTSORT_MAX_STACK_BYTES >= 16384
+    if (rows == 64) {
+        TK_FN(tk_sort64_blk)(blk, blk, TOPK_MASK_ZERO, 0);
+        TK_FN(tk_fold64)(blk, acc);
+        return;
+    }
+#endif
+#ifdef TK_COL_ROWS
+    if (rows >= 64) {
+        TK_FN(vpm_vsort)(blk, rows);
+        TK_FN(tk_cols_fold)(acc, blk, rows, 0);
+        return;
+    }
+#endif
+#if TTSORT_MAX_STACK_BYTES >= 8192
+    if (rows == 32) {
+        TK_FN(tk_vs16_copy)(blk, blk, TOPK_MASK_ZERO);
+        TK_FN(tk_vs16_copy)(blk + 16 * TK_W, blk + 16 * TK_W, TOPK_MASK_ZERO);
+        TK_FN(tk_m32_min_acc_v32)(blk, acc);
+        return;
+    }
+#endif
+    (void)rows;
+#ifdef TOPK_REGS_32
+    TK_FN(tk_vs16_fold_v16)(blk, acc, TOPK_MASK_ZERO);
+#else
+    TTSORT_ALIGN64 TOPK_TY ev[4 * TK_MAX_W];
+    TK_FN(tk_vs16_min_acc)(blk, acc, ev, TOPK_MASK_ZERO);
+    TK_FN(tk_v16_inplace)(acc);
+    ttsort_secure_zero(ev, sizeof ev);
+#endif
+}
+#endif
+
+#ifndef TOPK_REGS_32
+/* Fold 16 rows of blk into 8 sorted rows of acc. ev is 4 rows of scratch the caller wipes. */
+TTSORT_UNUSED static void TK_STEP_FN(rows8_fold16)(TOPK_TY *acc, const TOPK_TY *blk, TOPK_TY *ev) {
+    TK_FN(tk_s8_16_min_acc)(blk, acc, ev, TOPK_MASK_ZERO);
+    TK_FN(tk_v8_mem)(acc);
+}
+#endif
+
+/* Keep the B smallest elements of acc and blk in acc, sorted. acc is sorted on entry, and B
+ * is a power of two of at least 64. blk is clobbered. */
+TTSORT_UNUSED static void TK_STEP_FN(block_fold)(TOPK_TY *acc, TOPK_TY *blk, long long B) {
+    TOPK_SORT_POW2_DESC(blk, B);
+    TOPK_MERGE_MIN(acc, blk, B);
+    TOPK_MERGE_POW2_ASC(acc, B);
 }
 
 static void TK_FN(tk_dispatch)(const TOPK_TY *x, long long n, long long k,
@@ -1352,6 +1565,16 @@ static void TK_FN(tk_dispatch)(const TOPK_TY *x, long long n, long long k,
 #endif
 #if defined(TOPK_REGS_32) && TTSORT_MAX_STACK_BYTES >= 16384
     if (k <= 64 && n > 64 * TK_W) { TK_FN(tk_k64)(x, n, k, out, xormask, is_float); return; }
+#endif
+#if defined(TK_COL_ROWS) && !(defined(TOPK_REGS_32) && defined(__OPTIMIZE_SIZE__))
+    /* Not at -Os with 32 registers: the final sort of a long accumulator spills too deep to wipe. */
+    for (long long rows = 64; rows <= TK_COL_ROWS; rows <<= 1) {
+        if (k > rows) continue;
+        /* With 32-bit elements, 128 rows of 8 lanes lose to the block sort on Intel below 8 accumulators. */
+        const long long accs = (sizeof(TOPK_TY) == 4 && TK_W == 8 && rows == 128) ? 8 : 4;
+        if (n >= accs * rows * TK_W) { TK_FN(tk_cols)(x, n, k, out, xormask, is_float, rows); return; }
+        break;
+    }
 #endif
     TK_FN(tk_general)(x, n, k, out, xormask, is_float);
 }
@@ -1419,6 +1642,9 @@ void TOPK_PUB_F_LARGE(const TOPK_FLOAT_TY *x, long long n, long long k, TOPK_FLO
 #undef TK_OUT_DST
 #undef TK_OUT_ACC
 #undef TK_DEF_K8_CORE_32
+#undef TK_STEP_FN
+#undef TK_COL_ROWS
+#undef TK_COL_BLK_ROWS
 
 #undef TOPK_PFX
 #undef TOPK_TY
@@ -1434,6 +1660,7 @@ void TOPK_PUB_F_LARGE(const TOPK_FLOAT_TY *x, long long n, long long k, TOPK_FLO
 #undef TOPK_MM
 #undef TOPK_VMIN
 #undef TOPK_SCALAR_MM
+#undef TK_NEAR_WIPE
 #undef TOPK_SORT_FULL
 #undef TOPK_SORT_POW2_ASC
 #undef TOPK_SORT_POW2_DESC

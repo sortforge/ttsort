@@ -42,9 +42,9 @@ ALLOWED_DEAD_BY_TU: dict[str, set[str]] = {
         "tt512_32_vmerge_8", "tt512_u32_vmerge_8", "tt512_64_vmerge_8", "tt512_u64_vmerge_8",
     },
 }
-NOALLOC_DEFS = [
-    "-DTTSORT_NO_MALLOC", "-DTTSORT_MAX_STACK_BYTES=4096", "-DTTSORT_COMPACT_QUAD_MAX=4096",
-]
+# Lets the fallbacks for inputs past 2^30 elements run at test sizes. make test keeps the real limits.
+SMALL_LIMITS = ["-DTTSORT_ARGSORT_PACK_MAX=32", "-DTTSORT_COMPACT_QUAD_MAX=4096"]
+NOALLOC_DEFS = ["-DTTSORT_NO_MALLOC", "-DTTSORT_MAX_STACK_BYTES=4096", *SMALL_LIMITS]
 KNOWN_BACKENDS = {"avx512", "avx2", "sse42", "neon", "portable"}
 
 
@@ -219,13 +219,13 @@ def main() -> int:
         port_flags: dict[str, list[str]] = {"dispatch": [], "portable": []}
 
         with ThreadPoolExecutor(max_workers=6 if want_forced_sse42 else 4) as ex:
-            f_norm = ex.submit(build_and_run_variant, args.cc, norm_dir, disp, mods, flags, [], True, env)
+            f_norm = ex.submit(build_and_run_variant, args.cc, norm_dir, disp, mods, flags, SMALL_LIMITS, True, env)
             f_noalloc = ex.submit(
                 build_and_run_variant, args.cc, noalloc_dir, disp, mods, flags,
                 NOALLOC_DEFS, False, env,
             )
             f_sse_norm = (
-                ex.submit(build_and_run_variant, args.cc, sse_norm_dir, sse_disp, sse_mods, sse_flags, [], True, env)
+                ex.submit(build_and_run_variant, args.cc, sse_norm_dir, sse_disp, sse_mods, sse_flags, SMALL_LIMITS, True, env)
                 if want_forced_sse42 else None
             )
             f_sse_noalloc = (
@@ -236,7 +236,7 @@ def main() -> int:
                 if want_forced_sse42 else None
             )
             f_port_norm = ex.submit(
-                build_and_run_variant, args.cc, port_norm_dir, [], port_mods, port_flags, [], True, env,
+                build_and_run_variant, args.cc, port_norm_dir, [], port_mods, port_flags, SMALL_LIMITS, True, env,
             )
             f_port_noalloc = ex.submit(
                 build_and_run_variant, args.cc, port_noalloc_dir, [], port_mods, port_flags, NOALLOC_DEFS, False, env,

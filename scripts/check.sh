@@ -43,7 +43,7 @@ fi
 
 echo "==> [3/5] Build, tests, asserting dudect, PROT_NONE OOB, no_alloc (<=6KiB stack), CT audit"
 if [ "$RUN_SAN" -eq 1 ]; then
-    make -j"$JOBS" CC="$CC" all test-san test-noalloc
+    make -j"$JOBS" CC="$CC" all test-san test-noalloc test-small-stack
 else
     make -j"$JOBS" CC="$CC" all test-noalloc
 fi

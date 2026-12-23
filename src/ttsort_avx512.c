@@ -2,6 +2,12 @@
 #include "ttsort_internal.h"
 #include <immintrin.h>
 
+/* 512-bit vector max given the matching min. On Intel every 512-bit integer min and
+ * max of one width issues on a single port (port 0 for 32-bit, port 5 for 64-bit),
+ * so a min/max pair costs two cycles. max(a, b) == a ^ b ^ min(a, b) is one vpternlog,
+ * which issues on either port, so the pair sustains one per cycle. */
+#define TTSORT_HI512(lo, a, b)             _mm512_ternarylogic_epi64((a), (b), (lo), 0x96)
+
 #define LOAD512(p)     _mm512_loadu_si512((const void *)(p))
 #define STORE512(p, v) _mm512_storeu_si512((void *)(p), (v))
 

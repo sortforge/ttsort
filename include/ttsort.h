@@ -236,8 +236,9 @@ TTSORT_API size_t ttsort_argsort_scratch_bytes(long long n, size_t elem_bytes);
  * Constant-time argsort. Writes permutation indices 0..n-1 into out_idx
  * without mutating keys. Pass descending == 0 for ascending and non-zero for
  * descending. Ties are unstable. keys, out_idx, and scratch must not overlap.
- * Scratch is wiped before return. Under TTSORT_NO_MALLOC, NULL or undersized
- * scratch falls back to O(n^2) in-place.
+ * Scratch is wiped before return. 32-bit keys sort inside out_idx and need no scratch
+ * or allocation for n <= 2^32. Under TTSORT_NO_MALLOC, 64-bit keys with NULL or
+ * undersized scratch fall back to O(n^2) in-place.
  */
 TTSORT_API void ttsort_argsort_i32(const int32_t *TTSORT_RESTRICT keys, long long n,
                                    uint64_t *TTSORT_RESTRICT out_idx, int descending,

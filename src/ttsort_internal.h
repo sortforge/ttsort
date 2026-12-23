@@ -21,6 +21,12 @@
 #endif
 #endif
 
+/* Largest n for which a 32-bit argsort packs key and index into one 64-bit lane. Tests
+ * lower it to reach the two-array path. */
+#ifndef TTSORT_ARGSORT_PACK_MAX
+#define TTSORT_ARGSORT_PACK_MAX 0x100000000ULL
+#endif
+
 #if defined(__GNUC__) && !defined(__clang__)
 #define TTSORT_NOINLINE __attribute__((noinline, noclone))
 #define TTSORT_ALIGN64  __attribute__((aligned(64)))

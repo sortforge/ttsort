@@ -127,6 +127,20 @@ build/test_san: tests/test_ttsort.c $(SAN_OBJS)
 test-san: build/test_san
 	./build/test_san
 
+# The whole suite under ASan and UBSan with stack limits below 4096, with and without malloc.
+SMALL_STACK_MODES := 0 1024 2048 0_noalloc 1024_noalloc 2048_noalloc
+define SMALL_STACK_RULES
+SMALL_$(1)_CFLAGS := $(SAN_CFLAGS) -DTTSORT_MAX_STACK_BYTES=$(firstword $(subst _, ,$(1))) $(if $(findstring noalloc,$(1)),-DTTSORT_NO_MALLOC)
+build/test_small_$(1): tests/test_ttsort.c $(foreach m,$(MODS),build/small_$(1)_$(m).o)
+	$$(CC) $$(SAN_CFLAGS) $$(DISP_FLAGS) $$^ -lm -o $$@
+run-small-$(1): build/test_small_$(1)
+	TTSORT_SKIP_DUDECT=1 ./build/test_small_$(1)
+endef
+$(foreach s,$(SMALL_STACK_MODES),$(eval $(call SMALL_STACK_RULES,$(s))))
+$(foreach s,$(SMALL_STACK_MODES),$(foreach m,$(MODS),$(eval $(call GEN_OBJ_RULE,small_$(s),$(m),SMALL_$(s)_CFLAGS))))
+.PHONY: test-small-stack $(addprefix run-small-,$(SMALL_STACK_MODES))
+test-small-stack: $(addprefix run-small-,$(SMALL_STACK_MODES))
+
 build/libttsort_noalloc.a: $(NOALLOC_OBJS)
 	rm -f $@ && $(AR) rcs $@ $(NOALLOC_OBJS)
 
