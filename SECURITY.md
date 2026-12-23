@@ -4,7 +4,7 @@
 
 ttsort sorts, selects, and compacts numeric arrays without branching on data or indexing memory by data.
 
-- Secret: all array elements, keys, payloads, byte records, and compaction marks. Internal temporaries and caller scratch buffers are zeroed before returning.
+- Secret: all array elements, keys, payloads, byte records, and compaction marks. Internal temporaries and caller scratch buffers are zeroed before returning. Vector registers that the compiler spills to the stack are not covered: sorts, argsorts, top-k calls, and selections can leave some of these below the stack pointer.
 - Public: array length n, selection count k, record width elem_bytes, element type, sort direction, and the ISA chosen at runtime.
 
 ## Verification

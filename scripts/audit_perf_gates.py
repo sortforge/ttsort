@@ -108,15 +108,16 @@ RELAXED_VEC_PREFIXES = ("tts32_", "tts64_")
 CEILING_RULES: list[tuple[re.Pattern[str], int, int, str]] = [
     (re.compile(r"^tt64_r[12]_3st8$"), 16, 30, "AVX2 Intel int64 3st8 staged pass"),
     (re.compile(r"^tt64a_r[12]_3st8$"), 48, 30, "AVX2 AMD int64 3st8 staged pass"),
-    (re.compile(r"^ttsort_avx512_select(?:32|64)_4b$"), 20, 65, "AVX-512 4-bit bit-sliced selection"),
-    (re.compile(r"^ttsort_avx2_select(?:32|64)_4b$"), 36, 125, "AVX2 4-bit bit-sliced selection"),
+    # One-hot selection keeps its 16 carry-save counter planes on the stack, so loads and stores there are expected.
+    (re.compile(r"^ttsort_avx512_select(?:16|32|64)_onehot$"), 288, 68, "AVX-512 one-hot selection"),
+    (re.compile(r"^ttsort_avx2_select(?:32|64)_onehot$"), 368, 60, "AVX2 one-hot selection"),
     (re.compile(r"^ttsort_sse42_select(?:32|64)_4b$"), 48, 85, "SSE4.2 4-bit bit-sliced selection"),
 ]
 
 # Expected kernel families that must appear in known backend object files (prevents silent skips).
 REQUIRED_KERNEL_SUBSTRINGS: dict[str, tuple[str, ...]] = {
-    "ttsort_avx2.o": ("_vf4_4_reg", "tt64_r1_3st8", "tt64a_r1_3st8", "_select32_4b", "_cmp_pow2_small_bytes"),
-    "ttsort_avx512.o": ("_vf4_4_reg", "_vf4_4_blk", "_select32_4b", "_cmp_pow2_small_bytes"),
+    "ttsort_avx2.o": ("_vf4_4_reg", "tt64_r1_3st8", "tt64a_r1_3st8", "_select32_onehot", "_cmp_pow2_small_bytes"),
+    "ttsort_avx512.o": ("_vf4_4_reg", "_vf4_4_blk", "_select32_onehot", "_cmp_pow2_small_bytes"),
     "ttsort_sse42.o": ("_select32_4b", "_cmp_pow2_small_bytes"),
     "ttsort_neon.o": (
         "_vf4_4_reg",
