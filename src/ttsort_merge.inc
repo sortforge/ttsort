@@ -2,7 +2,8 @@
  * Shared zero-XOR Lang 3-stage arbitrary-N merge template.
  * Define LM_PFX, LM_TY, LM_VEC, LM_LOAD, LM_STORE, LM_MM, LM_SCALAR_MM,
  * LM_TAIL_LOAD, LM_TAIL_STORE, LM_LANES, LM_MIN_Q before including this file.
- * Optional: LM_EMIT_1STAGE_2, LM_GUARD_SCALAR_TAIL, LM_SMALL_V_DECLS, LM_SMALL_V_HOOK.
+ * Optional: LM_EMIT_1STAGE_2, LM_GUARD_SCALAR_TAIL, LM_SMALL_V_DECLS, LM_SMALL_V_HOOK,
+ * LM_NO_POW2_STAGES (leave out 3stage_8_down and 2stage_4 when V_pow2 brings its own passes).
  */
 #define LM_CAT2(a, b) a##_##b
 #define LM_CAT(a, b)  LM_CAT2(a, b)
@@ -79,6 +80,7 @@ LM_DEF_BDY(8)
 #undef LM_DEF_BDY
 #undef LM_3STAGE_CORE
 
+#ifndef LM_NO_POW2_STAGES
 TTSORT_NOINLINE static void LM_FN(3stage_8_down)(LM_TY *x, long long p) {
     for (long long i = 0; i < p; i += LM_LANES) {
         LM_VEC x0=LM_LOAD(x+i), x1=LM_LOAD(x+p+i), x2=LM_LOAD(x+2*p+i), x3=LM_LOAD(x+3*p+i);
@@ -90,6 +92,7 @@ TTSORT_NOINLINE static void LM_FN(3stage_8_down)(LM_TY *x, long long p) {
         LM_STORE(x+4*p+i,x4); LM_STORE(x+5*p+i,x5); LM_STORE(x+6*p+i,x6); LM_STORE(x+7*p+i,x7);
     }
 }
+#endif
 
 TTSORT_NOINLINE static void LM_FN(3stage_6_down)(LM_TY *x, long long p) {
     for (long long i = 0; i < p; i += LM_LANES) {
@@ -103,6 +106,7 @@ TTSORT_NOINLINE static void LM_FN(3stage_6_down)(LM_TY *x, long long p) {
     }
 }
 
+#ifndef LM_NO_POW2_STAGES
 TTSORT_NOINLINE static void LM_FN(2stage_4)(LM_TY *x, long long p, int down) {
     if (!down) {
         for (long long i = 0; i < p; i += LM_LANES) {
@@ -118,6 +122,7 @@ TTSORT_NOINLINE static void LM_FN(2stage_4)(LM_TY *x, long long p, int down) {
         }
     }
 }
+#endif
 
 #ifdef LM_EMIT_1STAGE_2
 TTSORT_NOINLINE static void LM_FN(1stage_2)(LM_TY *x, long long p, int down) {
@@ -242,6 +247,7 @@ TTSORT_NOINLINE static void LM_FN(V_sort_xout)(LM_TY *x, long long q, long long 
 #undef LM_LANES
 #undef LM_MIN_Q
 #undef LM_EMIT_1STAGE_2
+#undef LM_NO_POW2_STAGES
 #undef LM_GUARD_SCALAR_TAIL
 #undef LM_SMALL_V_DECLS
 #undef LM_SMALL_V_HOOK

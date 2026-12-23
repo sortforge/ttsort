@@ -7,39 +7,87 @@
  * so a min/max pair costs two cycles. max(a, b) == a ^ b ^ min(a, b) is one vpternlog,
  * which issues on either port, so the pair sustains one per cycle. */
 #define TTSORT_HI512(lo, a, b)             _mm512_ternarylogic_epi64((a), (b), (lo), 0x96)
+/* In-register step: lanes set in the constant mask k take the max, others the min. Both
+ * inputs are pinned to registers first, so a spilled value never becomes a masked load. */
+#if defined(__GNUC__) || defined(__clang__)
+static inline __attribute__((always_inline)) __m512i ttsort_reg512(__m512i v) {
+    __asm__("" : "+v"(v));
+    return v;
+}
+#else
+#define ttsort_reg512(v) (v)
+#endif
+#define TTSORT_DEF_STEP512(NAME, MIN, W, MASK) \
+static inline __m512i NAME(__m512i a, __m512i b, MASK k) { \
+    a = ttsort_reg512(a); b = ttsort_reg512(b); \
+    return _mm512_mask_ternarylogic_epi##W(MIN(a, b), k, a, b, 0x96); \
+}
+TTSORT_DEF_STEP512(tt512_step_i32, _mm512_min_epi32, 32, __mmask16)
+TTSORT_DEF_STEP512(tt512_step_u32, _mm512_min_epu32, 32, __mmask16)
+TTSORT_DEF_STEP512(tt512_step_i64, _mm512_min_epi64, 64, __mmask8)
+TTSORT_DEF_STEP512(tt512_step_u64, _mm512_min_epu64, 64, __mmask8)
+#define TTSORT_CE512(MIN, a, b) do { \
+    __m512i tt_lo = MIN((a), (b)); \
+    (b) = TTSORT_HI512(tt_lo, (a), (b)); \
+    (a) = tt_lo; \
+} while (0)
+
+/* The same exchange with a plain max. At 512 bits max runs on port 0 only, so it leaves port 5 to
+ * the shuffles of a layer that follows a register split. */
+#define TTSORT_CX512(MIN, MAX, a, b) do { \
+    __m512i tt_lo = MIN((a), (b)); \
+    (b) = MAX((a), (b)); \
+    (a) = tt_lo; \
+} while (0)
+
+/* 256-bit form; three vector ports can take the ternary operation. */
+#define TTSORT_CE256(MIN, a, b) do { \
+    __m256i tt_lo = MIN((a), (b)); \
+    (b) = _mm256_ternarylogic_epi64((a), (b), tt_lo, 0x96); \
+    (a) = tt_lo; \
+} while (0)
+
+/* Last step of the networks with three times a power of two rows: every lane of an output comes
+ * from one of three registers, so constant blends finish the transpose. */
+#define TT512_BLEND3(o, a, b, c, m1, m2) \
+    (o) = _mm512_mask_blend_epi64((m2), _mm512_mask_blend_epi64((m1), (a), (b)), (c))
 
 #define LOAD512(p)     _mm512_loadu_si512((const void *)(p))
 #define STORE512(p, v) _mm512_storeu_si512((void *)(p), (v))
+#define LOAD256Y(p)     _mm256_loadu_si256((const __m256i *)(const void *)(p))
+#define STORE256Y(p, v) _mm256_storeu_si256((__m256i *)(void *)(p), (v))
 
 #if defined(__GNUC__) || defined(__clang__)
 #define TT512_HIDE(v) __asm__("" : "+r"(v))
 #else
 #define TT512_HIDE(v) ((void)(v))
 #endif
+/* Keeps an index vector in a register instead of a second load of the constant. */
+#if defined(__GNUC__) || defined(__clang__)
+#define TT512_HIDE_V(v) __asm__("" : "+v"(v))
+#else
+#define TT512_HIDE_V(v) ((void)(v))
+#endif
+/* Ends the life of a scratch buffer whose lines were zeroed as they were read. The empty asm
+ * counts as a read of the buffer, so the compiler keeps those stores. */
+#if defined(__GNUC__) || defined(__clang__)
+#define TT512_WIPED(p, n) __asm__ volatile("" : : "r"(p) : "memory")
+#else
+#define TT512_WIPED(p, n) ttsort_secure_zero(p, n)
+#endif
+/* Keeps the compiler from moving loads across this point, which would raise register pressure. */
+#if defined(__GNUC__) || defined(__clang__)
+#define TT512_BARRIER() __asm__ volatile("" ::: "memory")
+#else
+#define TT512_BARRIER() ((void)0)
+#endif
 
-#define MINMAX32_512(a, b) do { \
-    __m512i tt_lo = _mm512_min_epi32((a), (b)); \
-    (b) = _mm512_max_epi32((a), (b)); \
-    (a) = tt_lo; \
-} while (0)
-
-#define MINMAX32U_512(a, b) do { \
-    __m512i tt_lo = _mm512_min_epu32((a), (b)); \
-    (b) = _mm512_max_epu32((a), (b)); \
-    (a) = tt_lo; \
-} while (0)
-
-#define MINMAX64_512(a, b) do { \
-    __m512i tt_lo = _mm512_min_epi64((a), (b)); \
-    (b) = _mm512_max_epi64((a), (b)); \
-    (a) = tt_lo; \
-} while (0)
-
-#define MINMAX64U_512(a, b) do { \
-    __m512i tt_lo = _mm512_min_epu64((a), (b)); \
-    (b) = _mm512_max_epu64((a), (b)); \
-    (a) = tt_lo; \
-} while (0)
+#define MINMAX32_512(a, b)  TTSORT_CE512(_mm512_min_epi32, a, b)
+#define MINMAX32U_512(a, b) TTSORT_CE512(_mm512_min_epu32, a, b)
+#define MINMAX64_512(a, b)  TTSORT_CE512(_mm512_min_epi64, a, b)
+#define MINMAX64U_512(a, b) TTSORT_CE512(_mm512_min_epu64, a, b)
+#define MINMAX64_256(a, b)  TTSORT_CE256(_mm256_min_epi64, a, b)
+#define MINMAX64U_256(a, b) TTSORT_CE256(_mm256_min_epu64, a, b)
 
 #define SPLIT512_EO(a, b) do { \
     __m512 tt_fa = _mm512_castsi512_ps(a), tt_fb = _mm512_castsi512_ps(b); \
@@ -95,17 +143,14 @@ TTSORT_UNUSED static inline __m512i tt512_64_float_flip_vec(__m512i v) {
     return _mm512_xor_si512(v, _mm512_srli_epi64(_mm512_srai_epi64(v, 63), 1));
 }
 
-/* In-place multi-cycle 64-byte ZMM vector transpose: pi(b*W + c) = c*B + b (M = B*W). */
 #define TT512_MPTR(base, off, m) ((base) + ((m) ? (off) : 0))
 
-#if TTSORT_MAX_STACK_BYTES >= 2048
-#define TT512_VIS_WORDS      256
-#define TT512_INPLACE_MAX_M  16384LL
-#else
-#define TT512_VIS_WORDS      16
-#define TT512_INPLACE_MAX_M  1024LL
-#endif
+#if TTSORT_MAX_STACK_BYTES < 32768
+/* Largest n sorted by one in-place VPM pass where the stack has no room for the out-of-place
+ * leaf. Beyond it two half-size sorts and a merge are faster. */
+#define TT512_INPLACE_MAX_N  4096
 
+/* In-place multi-cycle 64-byte ZMM vector transpose: pi(b*W + c) = c*B + b (M = B*W <= 512). */
 TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long long M, int logW, int down) {
     long long W = 1LL << logW;
     long long B = M >> logW;
@@ -122,7 +167,7 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
             }
         }
     } else if (B == (W << logW)) {
-        /* Cube B == W^2 (e.g. M=4096 i32, M=512 i64): disjoint 3-cycles, zero bitmap. */
+        /* Cube B == W^2 (M=512 i64): disjoint 3-cycles, zero bitmap. */
         int logW2 = logW << 1;
         for (long long x = 0; x < W; x++) {
             for (long long y = 0; y < W; y++) {
@@ -141,38 +186,8 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
                 }
             }
         }
-    } else if (B == (W << (logW << 1))) {
-        /* 4th-power B == W^3 (e.g. M=4096 i64): disjoint 4-cycles, zero bitmap. */
-        int lw2 = logW << 1, lw3 = logW * 3;
-        for (long long a = 0; a < W; a++) {
-            for (long long b = 0; b < W; b++) {
-                for (long long c = 0; c < W; c++) {
-                    for (long long d = 0; d < W; d++) {
-                        long long i0 = (a << lw3) | (b << lw2) | (c << logW) | d;
-                        long long i1 = (d << lw3) | (a << lw2) | (b << logW) | c;
-                        long long i2 = (c << lw3) | (d << lw2) | (a << logW) | b;
-                        long long i3 = (b << lw3) | (c << lw2) | (d << logW) | a;
-                        if (i0 < i1 && i0 < i2 && i0 < i3) {
-                            __m512i v0 = LOAD512(buf + (i0 << 6));
-                            __m512i v1 = LOAD512(buf + (i1 << 6));
-                            __m512i v2 = LOAD512(buf + (i2 << 6));
-                            __m512i v3 = LOAD512(buf + (i3 << 6));
-                            STORE512(buf + (i1 << 6), v0);
-                            STORE512(buf + (i2 << 6), v1);
-                            STORE512(buf + (i3 << 6), v2);
-                            STORE512(buf + (i0 << 6), v3);
-                        } else if (i0 == i2 && i0 < i1) {
-                            __m512i v0 = LOAD512(buf + (i0 << 6));
-                            __m512i v1 = LOAD512(buf + (i1 << 6));
-                            STORE512(buf + (i1 << 6), v0);
-                            STORE512(buf + (i0 << 6), v1);
-                        }
-                    }
-                }
-            }
-        }
     } else {
-        uint64_t vis[TT512_VIS_WORDS];
+        uint64_t vis[TT512_INPLACE_MAX_N / 8 / 64];
         size_t words = (size_t)((M + 63) >> 6);
         memset(vis, 0, words * sizeof(uint64_t));
         int logB = ttsort_ctz64((uint64_t)B);
@@ -203,77 +218,20 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
         }
     }
 }
+#endif
 
 #if !defined(TTSORT_SUPERCOP_INT64_ONLY) && !defined(TTSORT_SUPERCOP_UINT64_ONLY)
-/* Zero-spill in-register V_16 + 16x16 transpose macros for 32-bit AVX-512 VPM-Sort. */
-#define TT512_UNPK32(a, b) do { \
-    __m512i tt_a = (a), tt_b = (b); \
-    (a) = _mm512_unpacklo_epi32(tt_a, tt_b); \
-    (b) = _mm512_unpackhi_epi32(tt_a, tt_b); \
-} while (0)
-#define TT512_UNPK64(a0, a1, a2, a3) do { \
-    __m512i t0 = (a0), t1 = (a1), t2 = (a2), t3 = (a3); \
-    (a0) = _mm512_unpacklo_epi64(t0, t2); (a1) = _mm512_unpackhi_epi64(t0, t2); \
-    (a2) = _mm512_unpacklo_epi64(t1, t3); (a3) = _mm512_unpackhi_epi64(t1, t3); \
-} while (0)
-#define TT512_SHUF128(a, b) do { \
-    __m512i tt_a = (a), tt_b = (b); \
-    (a) = _mm512_shuffle_i32x4(tt_a, tt_b, 0x88); \
-    (b) = _mm512_shuffle_i32x4(tt_a, tt_b, 0xDD); \
-} while (0)
-
-#define TT512_32_VMERGE16_TRANSPOSE_CORE(MM, src) \
-    __m512i v0  = LOAD512((src) + 0),   v1  = LOAD512((src) + 16);  \
-    __m512i v2  = LOAD512((src) + 32),  v3  = LOAD512((src) + 48);  \
-    __m512i v4  = LOAD512((src) + 64),  v5  = LOAD512((src) + 80);  \
-    __m512i v6  = LOAD512((src) + 96),  v7  = LOAD512((src) + 112); \
-    __m512i v8  = LOAD512((src) + 128), v9  = LOAD512((src) + 144); \
-    __m512i v10 = LOAD512((src) + 160), v11 = LOAD512((src) + 176); \
-    __m512i v12 = LOAD512((src) + 192), v13 = LOAD512((src) + 208); \
-    __m512i v14 = LOAD512((src) + 224), v15 = LOAD512((src) + 240); \
-    MM(v0,v8);  MM(v1,v9);  MM(v2,v10); MM(v3,v11); \
-    MM(v4,v12); MM(v5,v13); MM(v6,v14); MM(v7,v15); \
-    MM(v0,v4);  MM(v8,v12); MM(v1,v5);  MM(v9,v13); \
-    MM(v2,v6);  MM(v10,v14); MM(v3,v7); MM(v11,v15); \
-    MM(v0,v2);  MM(v1,v3);  MM(v4,v6);  MM(v5,v7);  \
-    MM(v8,v10); MM(v9,v11); MM(v12,v14); MM(v13,v15); \
-    MM(v0,v1);  MM(v2,v3);  MM(v4,v5);  MM(v6,v7);  \
-    MM(v8,v9);  MM(v10,v11); MM(v12,v13); MM(v14,v15); \
-    TT512_UNPK32(v0,v1);   TT512_UNPK32(v2,v3);   TT512_UNPK32(v4,v5);   TT512_UNPK32(v6,v7); \
-    TT512_UNPK32(v8,v9);   TT512_UNPK32(v10,v11); TT512_UNPK32(v12,v13); TT512_UNPK32(v14,v15); \
-    TT512_UNPK64(v0,v1,v2,v3);   TT512_UNPK64(v4,v5,v6,v7); \
-    TT512_UNPK64(v8,v9,v10,v11); TT512_UNPK64(v12,v13,v14,v15); \
-    TT512_SHUF128(v0,v4);  TT512_SHUF128(v1,v5);  TT512_SHUF128(v2,v6);  TT512_SHUF128(v3,v7); \
-    TT512_SHUF128(v8,v12); TT512_SHUF128(v9,v13); TT512_SHUF128(v10,v14); TT512_SHUF128(v11,v15)
-
-#define TT512_ST_IP_UP(x, j, a, b) do { \
-    STORE512((x) + 16 * (j),       _mm512_shuffle_i32x4((a), (b), 0x88)); \
-    STORE512((x) + 16 * (8 + (j)), _mm512_shuffle_i32x4((a), (b), 0xDD)); \
-} while (0)
-#define TT512_ST_IP_DN(x, j, a, b) do { \
-    STORE512((x) + 16 * (j),       tt512_rev16_i32(_mm512_shuffle_i32x4((a), (b), 0x88))); \
-    STORE512((x) + 16 * (8 + (j)), tt512_rev16_i32(_mm512_shuffle_i32x4((a), (b), 0xDD))); \
-} while (0)
-#define TT512_ST_OUT_UP(out, M_tot, rb, j, a, b) do { \
-    STORE512((out) + (j) * (M_tot) + (rb),       _mm512_shuffle_i32x4((a), (b), 0x88)); \
-    STORE512((out) + (8 + (j)) * (M_tot) + (rb), _mm512_shuffle_i32x4((a), (b), 0xDD)); \
-} while (0)
-#define TT512_ST_OUT_DN(out, M_tot, dr, j, a, b) do { \
-    STORE512((out) + (15 - (j)) * (M_tot) + (dr), tt512_rev16_i32(_mm512_shuffle_i32x4((a), (b), 0x88))); \
-    STORE512((out) + (7 - (j)) * (M_tot) + (dr),  tt512_rev16_i32(_mm512_shuffle_i32x4((a), (b), 0xDD))); \
-} while (0)
-
 #ifndef TTSORT_SUPERCOP_UINT32_ONLY
 /* ==================== Signed int32x16 engine ==================== */
 #define A512_32_PFX          tt512_32
 #define A512_32_TY           int32_t
 #define A512_32_MIN          _mm512_min_epi32
-#define A512_32_MAX          _mm512_max_epi32
-#define A512_32_MMAX         _mm512_mask_max_epi32
+#define A512_32_STEP         tt512_step_i32
 #define A512_32_MIN256       _mm256_min_epi32
 #define A512_32_MAX256       _mm256_max_epi32
 #define A512_32_MMAX256      _mm256_mask_max_epi32
 #define A512_32_MM           MINMAX32_512
+#define A512_32_MX(a, b)     TTSORT_CX512(_mm512_min_epi32, _mm512_max_epi32, a, b)
 #define A512_32_INF          INT32_MAX
 #define A512_32_SCALAR_MM    ttsort_ct_minmax32
 #define A512_32_SORT_SMALL   ttsort_sort_small32
@@ -287,12 +245,12 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
 #define A512_32_PFX          tt512_u32
 #define A512_32_TY           uint32_t
 #define A512_32_MIN          _mm512_min_epu32
-#define A512_32_MAX          _mm512_max_epu32
-#define A512_32_MMAX         _mm512_mask_max_epu32
+#define A512_32_STEP         tt512_step_u32
 #define A512_32_MIN256       _mm256_min_epu32
 #define A512_32_MAX256       _mm256_max_epu32
 #define A512_32_MMAX256      _mm256_mask_max_epu32
 #define A512_32_MM           MINMAX32U_512
+#define A512_32_MX(a, b)     TTSORT_CX512(_mm512_min_epu32, _mm512_max_epu32, a, b)
 #define A512_32_INF          (-1)
 #define A512_32_SCALAR_MM    ttsort_ct_minmax_u32
 #define A512_32_SORT_SMALL   ttsort_sort_small_u32
@@ -302,77 +260,17 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
 #include "ttsort_avx512_32.inc"
 #endif
 
-#undef TT512_32_VMERGE16_TRANSPOSE_CORE
-#undef TT512_UNPK32
-#undef TT512_UNPK64
-#undef TT512_SHUF128
-#undef TT512_ST_IP_UP
-#undef TT512_ST_IP_DN
-#undef TT512_ST_OUT_UP
-#undef TT512_ST_OUT_DN
 #endif /* 32-bit */
 
 #if !defined(TTSORT_SUPERCOP_INT32_ONLY) && !defined(TTSORT_SUPERCOP_UINT32_ONLY)
-/* 8x8 64-bit transpose store helpers shared by signed int64 and native uint64. */
-#define TT512_64_TRANSPOSE_8X8_STORE_IP(dst, r0, r1, r2, r3, r4, r5, r6, r7, down) do { \
-    __m512i tt_t0=_mm512_unpacklo_epi64(r0,r1), tt_t1=_mm512_unpackhi_epi64(r0,r1); \
-    __m512i tt_t2=_mm512_unpacklo_epi64(r2,r3), tt_t3=_mm512_unpackhi_epi64(r2,r3); \
-    __m512i tt_t4=_mm512_unpacklo_epi64(r4,r5), tt_t5=_mm512_unpackhi_epi64(r4,r5); \
-    __m512i tt_t6=_mm512_unpacklo_epi64(r6,r7), tt_t7=_mm512_unpackhi_epi64(r6,r7); \
-    __m512i tt_u0=_mm512_shuffle_i64x2(tt_t0,tt_t2,0x88), tt_u1=_mm512_shuffle_i64x2(tt_t1,tt_t3,0x88); \
-    __m512i tt_u2=_mm512_shuffle_i64x2(tt_t0,tt_t2,0xDD), tt_u3=_mm512_shuffle_i64x2(tt_t1,tt_t3,0xDD); \
-    __m512i tt_u4=_mm512_shuffle_i64x2(tt_t4,tt_t6,0x88), tt_u5=_mm512_shuffle_i64x2(tt_t5,tt_t7,0x88); \
-    __m512i tt_u6=_mm512_shuffle_i64x2(tt_t4,tt_t6,0xDD), tt_u7=_mm512_shuffle_i64x2(tt_t5,tt_t7,0xDD); \
-    r0=_mm512_shuffle_i64x2(tt_u0,tt_u4,0x88); r1=_mm512_shuffle_i64x2(tt_u1,tt_u5,0x88); \
-    r2=_mm512_shuffle_i64x2(tt_u2,tt_u6,0x88); r3=_mm512_shuffle_i64x2(tt_u3,tt_u7,0x88); \
-    r4=_mm512_shuffle_i64x2(tt_u0,tt_u4,0xDD); r5=_mm512_shuffle_i64x2(tt_u1,tt_u5,0xDD); \
-    r6=_mm512_shuffle_i64x2(tt_u2,tt_u6,0xDD); r7=_mm512_shuffle_i64x2(tt_u3,tt_u7,0xDD); \
-    if (!(down)) { \
-        STORE512((dst)+0, r0);  STORE512((dst)+8, r1);  STORE512((dst)+16, r2); STORE512((dst)+24, r3); \
-        STORE512((dst)+32, r4); STORE512((dst)+40, r5); STORE512((dst)+48, r6); STORE512((dst)+56, r7); \
-    } else { \
-        STORE512((dst)+0, tt512_rev8_i64(r0));  STORE512((dst)+8, tt512_rev8_i64(r1)); \
-        STORE512((dst)+16, tt512_rev8_i64(r2)); STORE512((dst)+24, tt512_rev8_i64(r3)); \
-        STORE512((dst)+32, tt512_rev8_i64(r4)); STORE512((dst)+40, tt512_rev8_i64(r5)); \
-        STORE512((dst)+48, tt512_rev8_i64(r6)); STORE512((dst)+56, tt512_rev8_i64(r7)); \
-    } \
-} while (0)
-
-#define TT512_64_TRANSPOSE_8X8_STORE_OUT(out, M_tot, rb, r0, r1, r2, r3, r4, r5, r6, r7, down) do { \
-    __m512i tt_t0=_mm512_unpacklo_epi64(r0,r1), tt_t1=_mm512_unpackhi_epi64(r0,r1); \
-    __m512i tt_t2=_mm512_unpacklo_epi64(r2,r3), tt_t3=_mm512_unpackhi_epi64(r2,r3); \
-    __m512i tt_t4=_mm512_unpacklo_epi64(r4,r5), tt_t5=_mm512_unpackhi_epi64(r4,r5); \
-    __m512i tt_t6=_mm512_unpacklo_epi64(r6,r7), tt_t7=_mm512_unpackhi_epi64(r6,r7); \
-    __m512i tt_u0=_mm512_shuffle_i64x2(tt_t0,tt_t2,0x88), tt_u1=_mm512_shuffle_i64x2(tt_t1,tt_t3,0x88); \
-    __m512i tt_u2=_mm512_shuffle_i64x2(tt_t0,tt_t2,0xDD), tt_u3=_mm512_shuffle_i64x2(tt_t1,tt_t3,0xDD); \
-    __m512i tt_u4=_mm512_shuffle_i64x2(tt_t4,tt_t6,0x88), tt_u5=_mm512_shuffle_i64x2(tt_t5,tt_t7,0x88); \
-    __m512i tt_u6=_mm512_shuffle_i64x2(tt_t4,tt_t6,0xDD), tt_u7=_mm512_shuffle_i64x2(tt_t5,tt_t7,0xDD); \
-    r0=_mm512_shuffle_i64x2(tt_u0,tt_u4,0x88); r1=_mm512_shuffle_i64x2(tt_u1,tt_u5,0x88); \
-    r2=_mm512_shuffle_i64x2(tt_u2,tt_u6,0x88); r3=_mm512_shuffle_i64x2(tt_u3,tt_u7,0x88); \
-    r4=_mm512_shuffle_i64x2(tt_u0,tt_u4,0xDD); r5=_mm512_shuffle_i64x2(tt_u1,tt_u5,0xDD); \
-    r6=_mm512_shuffle_i64x2(tt_u2,tt_u6,0xDD); r7=_mm512_shuffle_i64x2(tt_u3,tt_u7,0xDD); \
-    if (!(down)) { \
-        STORE512((out)+0*(M_tot)+(rb), r0); STORE512((out)+1*(M_tot)+(rb), r1); \
-        STORE512((out)+2*(M_tot)+(rb), r2); STORE512((out)+3*(M_tot)+(rb), r3); \
-        STORE512((out)+4*(M_tot)+(rb), r4); STORE512((out)+5*(M_tot)+(rb), r5); \
-        STORE512((out)+6*(M_tot)+(rb), r6); STORE512((out)+7*(M_tot)+(rb), r7); \
-    } else { \
-        long long tt_dr = (M_tot) - 8 - (rb); \
-        STORE512((out)+7*(M_tot)+tt_dr, tt512_rev8_i64(r0)); STORE512((out)+6*(M_tot)+tt_dr, tt512_rev8_i64(r1)); \
-        STORE512((out)+5*(M_tot)+tt_dr, tt512_rev8_i64(r2)); STORE512((out)+4*(M_tot)+tt_dr, tt512_rev8_i64(r3)); \
-        STORE512((out)+3*(M_tot)+tt_dr, tt512_rev8_i64(r4)); STORE512((out)+2*(M_tot)+tt_dr, tt512_rev8_i64(r5)); \
-        STORE512((out)+1*(M_tot)+tt_dr, tt512_rev8_i64(r6)); STORE512((out)+0*(M_tot)+tt_dr, tt512_rev8_i64(r7)); \
-    } \
-} while (0)
-
 #ifndef TTSORT_SUPERCOP_UINT64_ONLY
 /* ==================== Signed int64x8 engine ==================== */
 #define A512_64_PFX        tt512_64
 #define A512_64_TY         int64_t
 #define A512_64_MIN        _mm512_min_epi64
-#define A512_64_MAX        _mm512_max_epi64
-#define A512_64_MMAX       _mm512_mask_max_epi64
+#define A512_64_STEP         tt512_step_i64
 #define A512_64_MM         MINMAX64_512
+#define A512_64_MM256      MINMAX64_256
 #define A512_64_INF        INT64_MAX
 #define A512_64_SCALAR_MM  ttsort_ct_minmax64
 #define A512_64_SORT_SMALL ttsort_sort_small64
@@ -384,9 +282,9 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
 #define A512_64_PFX         tt512_u64
 #define A512_64_TY          uint64_t
 #define A512_64_MIN         _mm512_min_epu64
-#define A512_64_MAX         _mm512_max_epu64
-#define A512_64_MMAX        _mm512_mask_max_epu64
+#define A512_64_STEP         tt512_step_u64
 #define A512_64_MM          MINMAX64U_512
+#define A512_64_MM256       MINMAX64U_256
 #define A512_64_INF         (-1LL)
 #define A512_64_SCALAR_MM   ttsort_ct_minmax_u64
 #define A512_64_SORT_SMALL  ttsort_sort_small_u64
@@ -394,8 +292,6 @@ TTSORT_NOINLINE static void tt512_permute_64B_inplace(unsigned char *buf, long l
 #include "ttsort_avx512_64.inc"
 #endif
 
-#undef TT512_64_TRANSPOSE_8X8_STORE_IP
-#undef TT512_64_TRANSPOSE_8X8_STORE_OUT
 #endif /* 64-bit */
 
 #ifndef TTSORT_SUPERCOP_ONLY

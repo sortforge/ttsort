@@ -913,7 +913,7 @@ TTSORT_NOINLINE static void VPM_FN(vm2_8)(VPM_TY *x, long long stride) {
 #endif /* !VPM_CUSTOM_KERNELS */
 
 /* Last one or two layers of a Batcher merge over M rows: lag 1, or lags 2 and 1. VPM_NO_F2_2 drops
- * the first when none of the backend's row counts end on it. */
+ * the first when none of the backend's row counts end on it, and VPM_NO_F2_4 the second. */
 #ifndef VPM_NO_F2_2
 static void VPM_FN(vf2_2)(VPM_TY *x, long long M) {
     VPM_TY *q = x + VPM_LANES, *end = x + (M - 1) * VPM_LANES;
@@ -925,6 +925,7 @@ static void VPM_FN(vf2_2)(VPM_TY *x, long long M) {
 }
 #endif
 
+#ifndef VPM_NO_F2_4
 static void VPM_FN(vf2_4)(VPM_TY *x, long long M) {
     VPM_VEC r1 = VPM_LOAD(x + VPM_LANES), r2, r3, n0, n1;
     VPM_TY *q = x, *end = x + (M - 4) * VPM_LANES;
@@ -940,6 +941,7 @@ static void VPM_FN(vf2_4)(VPM_TY *x, long long M) {
     VPM_MM(r1, r2);
     VPM_STORE(q + 1 * VPM_LANES, r1); VPM_STORE(q + 2 * VPM_LANES, r2);
 }
+#endif
 
 /* Three layers per pass after a base merge of 2 * R rows at stride s, down to the last s < 8. */
 static long long VPM_FN(vpm_merge2_mid)(VPM_TY *x, long long R, long long s) {
@@ -957,7 +959,9 @@ static void VPM_FN(vpm_merge2)(VPM_TY *x, long long M) {
 #ifndef VPM_NO_F2_2
     if (s == 2) VPM_FN(vf2_2)(x, M);
 #endif
+#ifndef VPM_NO_F2_4
     if (s == 4) VPM_FN(vf2_4)(x, M);
+#endif
 }
 #define VPM_VSORT_HALVES(NAME) \
     if (M >= VPM_VSORT_2WAY && !(M & (M - 1)) && (M & 0x2AAAAAAA)) { \
@@ -1302,6 +1306,7 @@ TTSORT_NOINLINE static void VPM_FN(reverse_xor)(VPM_TY *x, long long n) {
 #undef VPM_UNIT_F2_8
 #undef VPM_NO_ROWS_8
 #undef VPM_NO_F2_2
+#undef VPM_NO_F2_4
 #undef VPM_VSORT_8
 #undef VPM_BLK_MIN_STRIDE
 #undef VPM_SKEW_F4

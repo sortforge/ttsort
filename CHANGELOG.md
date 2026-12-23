@@ -9,6 +9,7 @@
 - 32-bit argsort sorts packed key and index words inside the output array and needs no scratch or allocation for n up to 2^32.
 - Key-value sorts and key-value top-k clear the stack area where their kernels spill registers.
 - Added a sanitizer run of the whole suite with stack limits below 4096 bytes.
+- Rebuilt the AVX-512 sorts for 32- and 64-bit integers around merge rounds that reuse one shuffle for two compare steps. Odd sizes and sizes between powers of two gain the most.
 
 ## 0.3.1 - 2026-12-21
 

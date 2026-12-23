@@ -26,6 +26,9 @@
  * Optional:
  *   PUB_3Q2_MIN_Q                - minimum q for 3q/2 fast path
  *   PUB_3Q4_MIN_Q                - minimum q for 3q/4 fast path
+ *   PUB_3Q4_MAX_N(q)             - maximum n for 3q/4 split fast path
+ *   PUB_WIPE_MIN_N               - minimum n at which a split sort clears the registers it spilled
+ *   PUB_WIPE_SPILLS()            - the function that does it
  *   PUB_INT_DN_HOOK(x, n)        - early return hook for int_down
  *   PUB_UINT_HOOK(x, n, down)    - early return hook for uint / uint_down
  *   PUB_FLT_HOOK(x, n, down)     - early return hook for float / float_down
@@ -89,6 +92,12 @@ static void PUB_FN(sort_3q2)(PUB_TY *x, long long q) {
     for (int i = 0; i < 6; i++) PUB_V_POW2(x + i * r, r, 0);
 }
 
+#ifndef PUB_WIPE_SPILLS
+#define PUB_WIPE_SPILLS ttsort_wipe_spills_1024
+#endif
+#ifndef PUB_3Q4_MAX_N
+#define PUB_3Q4_MAX_N(q) ((q) + ((q) >> 1) + ((q) >> 2))
+#endif
 static inline void PUB_FN(sort_tail)(PUB_TY *x, long long n) {
     long long q = (PUB_Q_INIT);
     while (q < n - q) q <<= 1;
@@ -98,12 +107,15 @@ static inline void PUB_FN(sort_tail)(PUB_TY *x, long long n) {
     if (n == q + (q >> 1)) {
 #endif
         PUB_FN(sort_3q2)(x, q);
+#if defined(PUB_WIPE_MIN_N) && TTSORT_MAX_STACK_BYTES < 32768 /* The sort is not one call that wipes. */
+        if (n >= (PUB_WIPE_MIN_N)) PUB_WIPE_SPILLS();
+#endif
         return;
     }
 #ifdef PUB_3Q4_MIN_Q
-    if (n >= (PUB_3Q4_MIN_N) && q >= (PUB_3Q4_MIN_Q) && n <= q + (q >> 1) + (q >> 2)) {
+    if (n >= (PUB_3Q4_MIN_N) && q >= (PUB_3Q4_MIN_Q) && n <= PUB_3Q4_MAX_N(q)) {
 #else
-    if (n >= (PUB_3Q4_MIN_N) && n <= q + (q >> 1) + (q >> 2)) {
+    if (n >= (PUB_3Q4_MIN_N) && n <= PUB_3Q4_MAX_N(q)) {
 #endif
         long long m = (q >> 1) + (q >> 2);
 #ifdef PUB_SORT_3POW2
@@ -122,6 +134,9 @@ static inline void PUB_FN(sort_tail)(PUB_TY *x, long long n) {
         PUB_INT_SYM(x + q, n - q);
     }
     PUB_V_SORT(x, q, n);
+#ifdef PUB_WIPE_MIN_N
+    if (n >= (PUB_WIPE_MIN_N)) PUB_WIPE_SPILLS();
+#endif
 }
 
 void PUB_INT_DN_SYM(PUB_TY *x, long long n) {
@@ -131,10 +146,11 @@ void PUB_INT_DN_SYM(PUB_TY *x, long long n) {
 #endif
     if (!(n & (n - 1)) && n >= (long long)(PUB_DOWN_POW2_MIN)) {
         PUB_SORT_POW2(x, n, 1);
+        TTSORT_WIPE_OS();
         return;
     }
 #ifdef PUB_SORT_3POW2
-    if (ttsort_is_3pow2(n) && PUB_SORT_3POW2(x, n, 1)) return;
+    if (ttsort_is_3pow2(n) && PUB_SORT_3POW2(x, n, 1)) { TTSORT_WIPE_OS(); return; }
 #endif
     PUB_INT_SYM(x, n);
     PUB_REVERSE(x, n);
@@ -257,6 +273,11 @@ void PUB_FLT_DN_SYM(PUB_FTY *x, long long n) {
 #undef PUB_3Q2_MIN_Q
 #endif
 #undef PUB_3Q4_MIN_N
+#undef PUB_3Q4_MAX_N
+#ifdef PUB_WIPE_MIN_N
+#undef PUB_WIPE_MIN_N
+#endif
+#undef PUB_WIPE_SPILLS
 #ifdef PUB_3Q4_MIN_Q
 #undef PUB_3Q4_MIN_Q
 #endif
