@@ -42,7 +42,9 @@ ALLOWED_DEAD_BY_TU: dict[str, set[str]] = {
         "tt512_32_vmerge_8", "tt512_u32_vmerge_8", "tt512_64_vmerge_8", "tt512_u64_vmerge_8",
     },
 }
-NOALLOC_DEFS = ["-DTTSORT_NO_MALLOC", "-DTTSORT_MAX_STACK_BYTES=4096"]
+NOALLOC_DEFS = [
+    "-DTTSORT_NO_MALLOC", "-DTTSORT_MAX_STACK_BYTES=4096", "-DTTSORT_COMPACT_QUAD_MAX=4096",
+]
 KNOWN_BACKENDS = {"avx512", "avx2", "sse42", "neon", "portable"}
 
 

@@ -908,6 +908,12 @@ TTSORT_NOINLINE static uint64_t CMP_FN(cmp_pow2_u32_leaf)(uint32_t *x, const uin
 #define CMP_U32_LEAF_MAX 4096LL
 #endif
 
+/* Largest block the four-way pass takes: its 32-bit compares need offsets below 2^31. Larger
+ * blocks halve first. Tests lower it to reach that path without gigabytes of input. */
+#ifndef TTSORT_COMPACT_QUAD_MAX
+#define TTSORT_COMPACT_QUAD_MAX 0x40000000LL
+#endif
+
 /* Cache-oblivious recursive ORCompact for power-of-2 u32 blocks. */
 static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t *marks,
                                      long long size, uint64_t z) {
@@ -915,7 +921,7 @@ static uint64_t CMP_FN(cmp_pow2_u32)(uint32_t *x, const uint8_t *marks,
         return CMP_FN(cmp_pow2_u32_leaf)(x, marks, size, z);
     }
 #if CMP_HAS_QUAD
-    if (size <= 0x40000000LL) {
+    if (size <= TTSORT_COMPACT_QUAD_MAX) {
         const long long quarter = size >> 2;
         uint64_t pA = z + CMP_FN(cmp_pow2_u32)(x, marks, quarter, z);
         uint64_t pC = pA + CMP_FN(cmp_pow2_u32)(x + quarter, marks + quarter, quarter, pA);

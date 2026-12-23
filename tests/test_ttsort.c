@@ -1531,6 +1531,8 @@ static void check_large_thresholds(void) {
             qsort(tri32, (size_t)tn, sizeof *tri32, cmp_i32_asc);
             ttsort_float32(trf32, tn);
             ttsort_float64(trf64, tn);
+            ttsort_float32_topk(tf32, tn, 20, tof32);
+            if (memcmp(tof32, trf32, 20u * sizeof *tof32) != 0) fail("avx512 tk_k32_f32", tn);
             ttsort_int32_topk(ti32, tn, 48, toi32);
             ttsort_float32_topk(tf32, tn, 48, tof32);
             ttsort_float64_topk(tf64, tn, 48, tof64);
