@@ -63,7 +63,7 @@ SAN_OBJS     := $(addprefix build/san_,$(addsuffix .o,$(MODS)))
 NOALLOC_CFLAGS := $(CFLAGS) -DTTSORT_NO_MALLOC -DTTSORT_MAX_STACK_BYTES=4096 $(STACK_WARN)
 NOALLOC_OBJS := $(addprefix build/noalloc_,$(addsuffix .o,$(MODS)))
 
-.PHONY: all lib install test test-oob test-oom test-cov test-san test-noalloc test-ct test-supercop verif bench bench-supercop bench-srr bench-primitives bench-wasm bench-all audit audit-perf check-parity clean
+.PHONY: all lib install test test-portable test-oob test-oom test-cov test-san test-noalloc test-ct test-supercop verif bench bench-supercop bench-srr bench-primitives bench-wasm bench-all audit audit-perf check-parity clean
 
 all: lib test audit
 
@@ -93,9 +93,18 @@ build/test_oob: tests/test_oob.c build/libttsort.a
 build/bench_ttsort: bench/bench_ttsort.c build/libttsort.a
 	$(CC) $(CFLAGS) $(DISP_FLAGS) bench/bench_ttsort.c build/libttsort.a -o $@
 
-test: build/test_ttsort build/test_oob
+build/dispatch_portable.o: src/ttsort_dispatch.c $(HDRS) | build
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/test_ttsort_portable: tests/test_ttsort.c build/dispatch_portable.o build/ttsort_portable.o
+	$(CC) $(CFLAGS) tests/test_ttsort.c build/dispatch_portable.o build/ttsort_portable.o -lm -o $@
+
+test: build/test_ttsort build/test_oob test-portable
 	./build/test_ttsort
 	./build/test_oob
+
+test-portable: build/test_ttsort_portable
+	./build/test_ttsort_portable
 
 test-oob: build/test_oob
 	./build/test_oob

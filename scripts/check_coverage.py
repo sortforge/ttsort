@@ -42,6 +42,7 @@ ALLOWED_DEAD_BY_TU: dict[str, set[str]] = {
         "tt512_32_vmerge_8", "tt512_u32_vmerge_8", "tt512_64_vmerge_8", "tt512_u64_vmerge_8",
     },
 }
+NOALLOC_DEFS = ["-DTTSORT_NO_MALLOC", "-DTTSORT_MAX_STACK_BYTES=4096"]
 KNOWN_BACKENDS = {"avx512", "avx2", "sse42", "neon", "portable"}
 
 
@@ -205,16 +206,21 @@ def main() -> int:
         noalloc_dir = tmp_dir / "noalloc"
         sse_norm_dir = tmp_dir / "sse_norm"
         sse_noalloc_dir = tmp_dir / "sse_noalloc"
+        port_norm_dir = tmp_dir / "port_norm"
+        port_noalloc_dir = tmp_dir / "port_noalloc"
         want_forced_sse42 = "sse42" in mods
         sse_disp = ["-DTTSORT_ENABLE_SSE42"]
         sse_mods = ["dispatch", "sse42", "portable"]
         sse_flags = {"dispatch": sse_disp, "sse42": flags.get("sse42", []), "portable": []}
 
-        with ThreadPoolExecutor(max_workers=4 if want_forced_sse42 else 2) as ex:
+        port_mods = ["dispatch", "portable"]
+        port_flags: dict[str, list[str]] = {"dispatch": [], "portable": []}
+
+        with ThreadPoolExecutor(max_workers=6 if want_forced_sse42 else 4) as ex:
             f_norm = ex.submit(build_and_run_variant, args.cc, norm_dir, disp, mods, flags, [], True, env)
             f_noalloc = ex.submit(
                 build_and_run_variant, args.cc, noalloc_dir, disp, mods, flags,
-                ["-DTTSORT_NO_MALLOC", "-DTTSORT_MAX_STACK_BYTES=4096"], False, env,
+                NOALLOC_DEFS, False, env,
             )
             f_sse_norm = (
                 ex.submit(build_and_run_variant, args.cc, sse_norm_dir, sse_disp, sse_mods, sse_flags, [], True, env)
@@ -223,10 +229,19 @@ def main() -> int:
             f_sse_noalloc = (
                 ex.submit(
                     build_and_run_variant, args.cc, sse_noalloc_dir, sse_disp, sse_mods, sse_flags,
-                    ["-DTTSORT_NO_MALLOC", "-DTTSORT_MAX_STACK_BYTES=4096"], False, env,
+                    NOALLOC_DEFS, False, env,
                 )
                 if want_forced_sse42 else None
             )
+            f_port_norm = ex.submit(
+                build_and_run_variant, args.cc, port_norm_dir, [], port_mods, port_flags, [], True, env,
+            )
+            f_port_noalloc = ex.submit(
+                build_and_run_variant, args.cc, port_noalloc_dir, [], port_mods, port_flags, NOALLOC_DEFS, False, env,
+            )
+            for f in (f_port_norm, f_port_noalloc):
+                if f.result() != "portable":
+                    raise SystemExit(f"FAIL: forced portable build detected backend {f.result()!r}")
             b_norm = f_norm.result()
             b_noalloc = f_noalloc.result()
             b_sse_norm = f_sse_norm.result() if f_sse_norm else None
@@ -249,31 +264,37 @@ def main() -> int:
         tu_funcs, tu_lines, tu_branches, file_lines, file_branches = collect_gcov(
             args.gcov, [("norm", norm_dir), ("noalloc", noalloc_dir)], runnable
         )
+
+        def merge_forced(mod: str, variants: list[tuple[str, pathlib.Path]]) -> None:
+            """Take mod's counts from the given variants and add their dispatch counts."""
+            sf, sl, sb, sfl, sfb = collect_gcov(args.gcov, variants, [mod])
+            tu_funcs[mod], tu_lines[mod], tu_branches[mod] = sf[mod], sl[mod], sb[mod]
+            file_lines.update(sfl)
+            file_branches.update(sfb)
+            forced = [(v, d) for v, d in variants if v not in ("norm", "noalloc")]
+            df, dl, _, dfl, _ = collect_gcov(args.gcov, forced, ["dispatch"])
+            for nm, cnt in df["dispatch"].items():
+                if nm in tu_funcs["dispatch"]:
+                    tu_funcs["dispatch"][nm] += cnt
+            for key, cnt in dl["dispatch"].items():
+                if key in tu_lines["dispatch"]:
+                    tu_lines["dispatch"][key] += cnt
+            for fk, lines_map in dfl.items():
+                for lno, cnt in lines_map.items():
+                    if fk in file_lines and lno in file_lines[fk]:
+                        file_lines[fk][lno] += cnt
+
+        merge_forced("portable", [
+            ("norm", norm_dir), ("noalloc", noalloc_dir),
+            ("port_norm", port_norm_dir), ("port_noalloc", port_noalloc_dir),
+        ])
         if want_forced_sse42 and active_backend != "sse42":
             if b_sse_norm != "sse42" or b_sse_noalloc != "sse42":
                 raise SystemExit(
                     f"FAIL: forced SSE4.2 coverage run did not select sse42 "
                     f"(sse_norm={b_sse_norm!r}, sse_noalloc={b_sse_noalloc!r})"
                 )
-            sf, sl, sb, sfl, sfb = collect_gcov(
-                args.gcov, [("sse_norm", sse_norm_dir), ("sse_noalloc", sse_noalloc_dir)], ["sse42", "dispatch"]
-            )
-            tu_funcs["sse42"] = sf["sse42"]
-            tu_lines["sse42"] = sl["sse42"]
-            tu_branches["sse42"] = sb["sse42"]
-            file_lines.update({k: v for k, v in sfl.items() if k[0] == "sse42"})
-            file_branches.update({k: v for k, v in sfb.items() if k[0] == "sse42"})
-            for nm, cnt in sf["dispatch"].items():
-                if nm in tu_funcs["dispatch"]:
-                    tu_funcs["dispatch"][nm] += cnt
-            for key, cnt in sl["dispatch"].items():
-                if key in tu_lines["dispatch"]:
-                    tu_lines["dispatch"][key] += cnt
-            for fk, lines_map in sfl.items():
-                if fk[0] == "dispatch" and fk in file_lines:
-                    for lno, cnt in lines_map.items():
-                        if lno in file_lines[fk]:
-                            file_lines[fk][lno] += cnt
+            merge_forced("sse42", [("sse_norm", sse_norm_dir), ("sse_noalloc", sse_noalloc_dir)])
             runnable = runnable + ["sse42"]
 
         print(f"Coverage summary [active={active_backend}, merged: normal + noalloc + OOM]:")

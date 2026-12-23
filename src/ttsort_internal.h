@@ -52,6 +52,57 @@
 TTSORT_INTERNAL extern volatile uint32_t ttsort_optblocker_32;
 TTSORT_INTERNAL extern volatile uint64_t ttsort_optblocker_64;
 
+/* The portable backend uses compiler vector extensions where the baseline ISA has
+ * 128-bit integer SIMD. Define TTSORT_PORTABLE_VEC=0 to force the scalar network. */
+#ifndef TTSORT_PORTABLE_VEC
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__SSE2__) || defined(__aarch64__))
+#define TTSORT_PORTABLE_VEC 1
+#else
+#define TTSORT_PORTABLE_VEC 0
+#endif
+#endif
+
+/* Vector width of fixed-size wipes. */
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__AVX512F__)
+#define TTSORT_WIPE_W 64u
+#elif defined(__AVX__)
+#define TTSORT_WIPE_W 32u
+#elif defined(__SSE2__) || defined(__aarch64__)
+#define TTSORT_WIPE_W 16u
+#endif
+#endif
+
+#ifdef TTSORT_WIPE_W
+typedef unsigned char ttsort_wipe_v __attribute__((vector_size(TTSORT_WIPE_W), aligned(1), may_alias));
+
+/* Zero n >= TTSORT_WIPE_W bytes with vector stores. The compiler must assume each barrier reads
+ * memory, so it keeps every store, and it loses track of p, so it cannot turn the loop back into
+ * a memset call or a string store. */
+static inline void ttsort_wipe_vec(unsigned char *p, size_t n) {
+    const ttsort_wipe_v z = {0};
+    unsigned char *last = p + (n - TTSORT_WIPE_W);
+    size_t i;
+    for (i = n / (4u * TTSORT_WIPE_W); i != 0u; i--) {
+        ttsort_wipe_v *v = (ttsort_wipe_v *)(void *)p;
+        v[0] = z;
+        v[1] = z;
+        v[2] = z;
+        v[3] = z;
+        p += 4u * TTSORT_WIPE_W;
+        __asm__ volatile("" : "+r"(p) : : "memory");
+    }
+    if (n % (4u * TTSORT_WIPE_W) == 0u) return;
+    for (i = n / TTSORT_WIPE_W % 4u; i != 0u; i--) {
+        *(ttsort_wipe_v *)(void *)p = z;
+        p += TTSORT_WIPE_W;
+        __asm__ volatile("" : "+r"(p) : : "memory");
+    }
+    *(ttsort_wipe_v *)(void *)last = z;
+    __asm__ volatile("" : : "r"(last) : "memory");
+}
+#endif
+
 static inline void ttsort_secure_zero(void *ptr, size_t n) {
     if (!ptr || n == 0u) return;
 #if defined(__GNUC__) || defined(__clang__)
@@ -62,6 +113,42 @@ static inline void ttsort_secure_zero(void *ptr, size_t n) {
     for (size_t i = 0; i < n; i++) p[i] = 0u;
 #endif
 }
+
+/* GCC expands a memset of this size to a string store, which takes 30 to 60 cycles to start. */
+#ifdef TTSORT_WIPE_W
+#define TTSORT_WIPE_SPILL_AREA(a) ttsort_wipe_vec((a), sizeof(a))
+#else
+#define TTSORT_WIPE_SPILL_AREA(a) ttsort_secure_zero((a), sizeof(a))
+#endif
+
+/* Zero the stack just below the calling frame, where vector kernels it ran left spilled
+ * registers. The size is fixed, so the cost depends on nothing but the call. The array has no
+ * alignment attribute because the padding that would add above it stays unwiped. */
+#define TTSORT_DEF_WIPE_SPILLS(BYTES) \
+TTSORT_UNUSED TTSORT_NOINLINE static void ttsort_wipe_spills_##BYTES(void) { \
+    unsigned char below[BYTES]; \
+    TTSORT_WIPE_SPILL_AREA(below); \
+}
+TTSORT_DEF_WIPE_SPILLS(1024)
+#if TTSORT_MAX_STACK_BYTES >= 2048
+TTSORT_DEF_WIPE_SPILLS(2048)
+#else
+#define ttsort_wipe_spills_2048 ttsort_wipe_spills_1024
+#endif
+#if TTSORT_MAX_STACK_BYTES >= 4096
+TTSORT_DEF_WIPE_SPILLS(4096)
+#else
+#define ttsort_wipe_spills_4096 ttsort_wipe_spills_2048
+#endif
+#undef TTSORT_DEF_WIPE_SPILLS
+#undef TTSORT_WIPE_SPILL_AREA
+
+/* Compilers spill registers at -Os that they keep at -O2 and -O3. */
+#ifdef __OPTIMIZE_SIZE__
+#define TTSORT_WIPE_OS() ttsort_wipe_spills_1024()
+#else
+#define TTSORT_WIPE_OS() ((void)0)
+#endif
 
 static inline void *ttsort_alloc(long long count, size_t elem_size) {
 #ifdef TTSORT_NO_MALLOC

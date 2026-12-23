@@ -1,8 +1,11 @@
 /* SIMD bit-sliced constant-time selection (select / median) for 16/32/64-bit types.
  *
- * Two pass schedules (no input copy, no malloc, PROT_NONE-safe tails):
+ * Short 32- and 64-bit inputs are copied to a stack buffer, sorted, and wiped. Longer ones
+ * use these pass schedules (no input copy, no malloc, PROT_NONE-safe tails):
  *   - 2-bit (4-way) vector compare (8 passes 16b / 16 passes 32b / 32 passes 64b)
  *   - 4-bit (16-way) bit-sliced 64-element popcnt (8 passes 32b / 16 passes 64b)
+ *   - one-hot digits summed by carry-save adders on AVX2 and AVX-512
+ *     (7 passes 32b / 11 passes 64b, and 4 passes 16b on AVX-512)
  *
  * Required macros before #include:
  *   SEL_PFX     - symbol prefix (avx512, avx2, neon, sse42, wasm128, sve, rvv, portable)
@@ -21,11 +24,7 @@
 #endif
 
 /* Empirical crossover N where 4-bit bit-sliced beats 2-bit accumulator. */
-#if SEL_BACKEND == 3
-#define SEL_HAS_4B 1
-#define SEL_4B_MIN_N_32 262144LL
-#define SEL_4B_MIN_N_64 65536LL
-#elif SEL_BACKEND == 2 || SEL_BACKEND == 5
+#if SEL_BACKEND == 5
 #define SEL_HAS_4B 1
 #define SEL_4B_MIN_N_32 (1LL << 22)
 #define SEL_4B_MIN_N_64 (1LL << 22)
@@ -39,7 +38,52 @@
 #define SEL_4B_MIN_N_64 0x7FFFFFFFFFFFFFFFLL
 #endif
 
-#if SEL_HAS_4B
+/* Below this size, sorting a stack copy with the backend's SIMD network needs fewer
+ * cycles than the fixed number of counting passes. The copy is wiped before return. */
+#if ((SEL_BACKEND >= 2 && SEL_BACKEND <= 6) || (SEL_BACKEND == 1 && TTSORT_PORTABLE_VEC)) && \
+    TTSORT_MAX_STACK_BYTES >= 1024
+#if TTSORT_MAX_STACK_BYTES >= 16384
+#define SEL_SORT_BYTES 8192
+#else
+#define SEL_SORT_BYTES (TTSORT_MAX_STACK_BYTES / 2)
+#endif
+#if SEL_BACKEND == 1 || SEL_BACKEND == 3
+#define SEL_SORT_MAX_N 2048
+#else
+#define SEL_SORT_MAX_N 1024
+#endif
+#define SEL_SORT_N(TY) \
+    (SEL_SORT_BYTES / sizeof(TY) < SEL_SORT_MAX_N ? SEL_SORT_BYTES / sizeof(TY) : SEL_SORT_MAX_N)
+/* Hides the buffer size: GCC otherwise reports array-bounds on paths that n never reaches. */
+#if defined(__GNUC__) || defined(__clang__)
+#define SEL_HIDE_PTR(p) __asm__("" : "+r"(p))
+#else
+#define SEL_HIDE_PTR(p) ((void)(p))
+#endif
+#define SEL_DEF_SORTED(TY, TAG) \
+TTSORT_NOINLINE static TY SEL_FN(TAG##_select_sorted)(const TY *x, long long n, long long k) { \
+    TTSORT_ALIGN64 TY store[SEL_SORT_N(TY)]; \
+    TY *buf = store; \
+    SEL_HIDE_PTR(buf); \
+    memcpy(buf, x, (size_t)n * sizeof(TY)); \
+    SEL_FN(TAG)(buf, n); \
+    TY r = buf[k < 0 ? 0 : (k >= n ? n - 1 : k)]; \
+    ttsort_secure_zero(buf, (size_t)n * sizeof(TY)); \
+    if (n >= 64) ttsort_wipe_spills_2048(); \
+    return r; \
+}
+#define SEL_TRY_SORTED(TY, TAG) \
+    if (n <= (long long)SEL_SORT_N(TY)) return SEL_FN(TAG##_select_sorted)(x, n, k)
+SEL_DEF_SORTED(int32_t, int32)
+SEL_DEF_SORTED(uint32_t, uint32)
+SEL_DEF_SORTED(float, float32)
+SEL_DEF_SORTED(int64_t, int64)
+SEL_DEF_SORTED(uint64_t, uint64)
+SEL_DEF_SORTED(double, float64)
+#else
+#define SEL_TRY_SORTED(TY, TAG) ((void)0)
+#endif
+
 SEL_AINLINE uint64_t SEL_FN(popcnt64)(uint64_t x) {
 #if (defined(__POPCNT__) || defined(__aarch64__)) && (defined(__GNUC__) || defined(__clang__))
     return (uint64_t)__builtin_popcountll(x);
@@ -51,6 +95,7 @@ SEL_AINLINE uint64_t SEL_FN(popcnt64)(uint64_t x) {
 #endif
 }
 
+#if SEL_HAS_4B
 SEL_AINLINE uint64_t SEL_FN(ct_eq_u64)(uint64_t a, uint64_t b) {
     uint64_t d = (a ^ b) | ttsort_optblocker_64;
     return 1ULL ^ (((d | (0ULL - d)) >> 63) & 1ULL);
@@ -107,6 +152,238 @@ TTSORT_NOINLINE static uint64_t SEL_FN(pick_nibble)(const uint64_t cnt[16], uint
     *rem_k = rk - win_cum;
     return win_d;
 }
+#endif
+
+/* One-hot digit counting for AVX2 and AVX-512: 5-bit digits for 32-bit keys (7 passes) and
+ * 6-bit digits for 64-bit keys (11 passes).
+ *
+ * After the prefix found so far is XORed out, a logical right shift leaves a value below the
+ * lane width exactly when the key matches the prefix, and that value is the digit. A variable
+ * left shift of 1 by it sets one bit per matching key and yields zero for every other key.
+ * Carry-save adders sum those vectors into bit planes, and a 16x16 bit transpose turns the
+ * planes into 16-bit counters. Every load, shift count bound, and branch depends on n only. */
+#if SEL_BACKEND == 2 || SEL_BACKEND == 3
+#define SEL_HAS_OH 1
+#define SEL_OH_MIN_N 512
+/* Set when the sorted copy already serves every 32-bit n below SEL_OH_MIN_N. */
+#define SEL_OH_ALL32 (TTSORT_MAX_STACK_BYTES >= 4096)
+#if SEL_BACKEND == 3
+#define SEL_OH_MIN_N_16 2048
+#endif
+#if SEL_BACKEND == 3
+#define SEL_OV __m512i
+#define SEL_OV_BYTES 64
+#define SEL_OV_LD(p) _mm512_loadu_si512((const void *)(p))
+#define SEL_OV_ZERO() _mm512_setzero_si512()
+#define SEL_OV_XOR(a, b) _mm512_xor_si512((a), (b))
+#define SEL_OV_AND(a, b) _mm512_and_si512((a), (b))
+#define SEL_OV_SRL(a, s) _mm512_srlv_epi64((a), _mm512_set1_epi64(s))
+#define SEL_OV_SLL(a, s) _mm512_sllv_epi64((a), _mm512_set1_epi64(s))
+#define SEL_OV_SET16(x) _mm512_set1_epi32((int32_t)((uint32_t)(x) * 0x10001u))
+SEL_AINLINE void SEL_FN(oh_csa)(SEL_OV *h, SEL_OV *l, SEL_OV a, SEL_OV b, SEL_OV c) {
+    *h = _mm512_ternarylogic_epi64(a, b, c, 0xE8);
+    *l = _mm512_ternarylogic_epi64(a, b, c, 0x96);
+}
+SEL_AINLINE SEL_OV SEL_FN(oh32_load)(const uint32_t *p, SEL_OV vc, SEL_OV vsh, int flt) {
+    SEL_OV v = SEL_OV_LD(p);
+    if (flt) v = _mm512_ternarylogic_epi32(v, _mm512_srli_epi32(_mm512_srai_epi32(v, 31), 1), vc, 0x96);
+    else     v = SEL_OV_XOR(v, vc);
+    return _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_srlv_epi32(v, vsh));
+}
+SEL_AINLINE SEL_OV SEL_FN(oh64_load)(const uint64_t *p, SEL_OV vc, SEL_OV vsh, int flt) {
+    SEL_OV v = SEL_OV_LD(p);
+    if (flt) v = _mm512_ternarylogic_epi64(v, _mm512_srli_epi64(_mm512_srai_epi64(v, 63), 1), vc, 0x96);
+    else     v = SEL_OV_XOR(v, vc);
+    return _mm512_sllv_epi64(_mm512_set1_epi64(1), _mm512_srlv_epi64(v, vsh));
+}
+/* Sum the 16-bit counters of a vector over its 64-bit lanes. */
+SEL_AINLINE uint64_t SEL_FN(oh_hsum16)(SEL_OV v) {
+    __m256i a = _mm256_add_epi16(_mm512_castsi512_si256(v), _mm512_extracti64x4_epi64(v, 1));
+    __m128i b = _mm_add_epi16(_mm256_castsi256_si128(a), _mm256_extracti128_si256(a, 1));
+    return (uint64_t)_mm_cvtsi128_si64(_mm_add_epi16(b, _mm_unpackhi_epi64(b, b)));
+}
+#else
+#define SEL_OV __m256i
+#define SEL_OV_BYTES 32
+#define SEL_OV_LD(p) _mm256_loadu_si256((const __m256i *)(const void *)(p))
+#define SEL_OV_ZERO() _mm256_setzero_si256()
+#define SEL_OV_XOR(a, b) _mm256_xor_si256((a), (b))
+#define SEL_OV_AND(a, b) _mm256_and_si256((a), (b))
+#define SEL_OV_SRL(a, s) _mm256_srlv_epi64((a), _mm256_set1_epi64x(s))
+#define SEL_OV_SLL(a, s) _mm256_sllv_epi64((a), _mm256_set1_epi64x(s))
+#define SEL_OV_SET16(x) _mm256_set1_epi16((int16_t)(x))
+SEL_AINLINE void SEL_FN(oh_csa)(SEL_OV *h, SEL_OV *l, SEL_OV a, SEL_OV b, SEL_OV c) {
+    SEL_OV u = _mm256_xor_si256(a, b);
+    *h = _mm256_or_si256(_mm256_and_si256(a, b), _mm256_and_si256(u, c));
+    *l = _mm256_xor_si256(u, c);
+}
+SEL_AINLINE SEL_OV SEL_FN(oh32_load)(const uint32_t *p, SEL_OV vc, SEL_OV vsh, int flt) {
+    SEL_OV v = SEL_OV_LD(p);
+    if (flt) v = SEL_OV_XOR(v, _mm256_srli_epi32(_mm256_srai_epi32(v, 31), 1));
+    return _mm256_sllv_epi32(_mm256_set1_epi32(1), _mm256_srlv_epi32(SEL_OV_XOR(v, vc), vsh));
+}
+SEL_AINLINE SEL_OV SEL_FN(oh64_load)(const uint64_t *p, SEL_OV vc, SEL_OV vsh, int flt) {
+    SEL_OV v = SEL_OV_LD(p);
+    if (flt) v = SEL_OV_XOR(v, _mm256_srli_epi64(_mm256_cmpgt_epi64(_mm256_setzero_si256(), v), 1));
+    return _mm256_sllv_epi64(_mm256_set1_epi64x(1), _mm256_srlv_epi64(SEL_OV_XOR(v, vc), vsh));
+}
+SEL_AINLINE uint64_t SEL_FN(oh_hsum16)(SEL_OV v) {
+    __m128i b = _mm_add_epi16(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+    return (uint64_t)_mm_cvtsi128_si64(_mm_add_epi16(b, _mm_unpackhi_epi64(b, b)));
+}
+#endif
+
+/* Bit planes for one chunk of at most 128 blocks of 16 one-hot vectors, so no 16-bit counter
+ * passes 2048 per lane. low has weights 1, 2, 4, 8. sum[l] and pend[l] have weight 16 << l,
+ * and pend[l] is live when bit l of the block count is set. */
+#define SEL_OH_BLOCKS 128
+#define SEL_OH_LEVELS 8
+typedef struct {
+    SEL_OV row[16];
+    SEL_OV low[4];
+    SEL_OV sum[SEL_OH_LEVELS];
+    SEL_OV pend[SEL_OH_LEVELS];
+} SEL_FN(oh_planes);
+
+/* Add 16 one-hot vectors V(0..15) to the low planes; the carry of weight 16 goes to c16. */
+#define SEL_OH_CSA16(V, o1, o2, o4, o8, c16) do { \
+    SEL_OV ta, tb, fa, fb, ea, eb; \
+    SEL_FN(oh_csa)(&ta, &o1, o1, V(0), V(1));   SEL_FN(oh_csa)(&tb, &o1, o1, V(2), V(3)); \
+    SEL_FN(oh_csa)(&fa, &o2, o2, ta, tb); \
+    SEL_FN(oh_csa)(&ta, &o1, o1, V(4), V(5));   SEL_FN(oh_csa)(&tb, &o1, o1, V(6), V(7)); \
+    SEL_FN(oh_csa)(&fb, &o2, o2, ta, tb); \
+    SEL_FN(oh_csa)(&ea, &o4, o4, fa, fb); \
+    SEL_FN(oh_csa)(&ta, &o1, o1, V(8), V(9));   SEL_FN(oh_csa)(&tb, &o1, o1, V(10), V(11)); \
+    SEL_FN(oh_csa)(&fa, &o2, o2, ta, tb); \
+    SEL_FN(oh_csa)(&ta, &o1, o1, V(12), V(13)); SEL_FN(oh_csa)(&tb, &o1, o1, V(14), V(15)); \
+    SEL_FN(oh_csa)(&fb, &o2, o2, ta, tb); \
+    SEL_FN(oh_csa)(&eb, &o4, o4, fa, fb); \
+    SEL_FN(oh_csa)(&c16, &o8, o8, ea, eb); \
+} while (0)
+
+/* Add the carry of block number t to the upper planes. */
+SEL_AINLINE void SEL_FN(oh_carry)(SEL_FN(oh_planes) *pl, SEL_OV c, unsigned t) {
+    int l = 0;
+    for (; (t >> l) & 1u; l++) SEL_FN(oh_csa)(&c, &pl->sum[l], pl->sum[l], pl->pend[l], c);
+    pl->pend[l] = c;
+}
+
+/* Turn the planes of t blocks into counts. cnt has one entry per bit of a lane. */
+TTSORT_NOINLINE static void SEL_FN(oh_flush)(SEL_FN(oh_planes) *pl, unsigned t, int bits,
+                                             uint64_t cnt[64]) {
+    SEL_OV *r = pl->row, c = SEL_OV_ZERO();
+    for (int i = 0; i < 4; i++) r[i] = pl->low[i];
+    for (int l = 0; l < SEL_OH_LEVELS; l++) {
+        SEL_OV pd = ((t >> l) & 1u) ? pl->pend[l] : SEL_OV_ZERO();
+        SEL_FN(oh_csa)(&c, &r[4 + l], pl->sum[l], pd, c);
+    }
+    for (int i = 4 + SEL_OH_LEVELS; i < 16; i++) r[i] = SEL_OV_ZERO();
+    uint32_t m = 0x00FFu;
+    for (int s = 8; s > 0; s >>= 1, m ^= m << s) {
+        const SEL_OV vm = SEL_OV_SET16(m & 0xFFFFu);
+        for (int i = 0; i < 16; i = (i + s + 1) & ~s) {
+            SEL_OV d = SEL_OV_AND(SEL_OV_XOR(SEL_OV_SRL(r[i], s), r[i + s]), vm);
+            r[i + s] = SEL_OV_XOR(r[i + s], d);
+            r[i] = SEL_OV_XOR(r[i], SEL_OV_SLL(d, s));
+        }
+    }
+    for (int j = 0; j < 16; j++) {
+        uint64_t h = SEL_FN(oh_hsum16)(r[j]);
+        for (int g = 0; g < 4; g++) cnt[(g * 16 + j) & (bits - 1)] += (h >> (16 * g)) & 0xFFFFu;
+    }
+}
+
+/* Find the digit whose cumulative count covers *rem_k, and make *rem_k relative to it. */
+TTSORT_NOINLINE static uint64_t SEL_FN(oh_pick_digit)(const uint64_t *cnt, int digits, uint64_t *rem_k) {
+    uint64_t rk = *rem_k, cum = 0, base = 0, d = 0;
+    for (int i = 0; i < digits; i++) {
+        cum += cnt[i];
+        uint64_t past = (((rk - cum) >> 63) - 1ULL) ^ ttsort_optblocker_64;
+        d    += past & 1ULL;
+        base += cnt[i] & past;
+    }
+    *rem_k = rk - base;
+    return d;
+}
+
+#define SEL_DEF_ONEHOT(BITS, DIGIT, SET1) \
+SEL_AINLINE void SEL_FN(oh##BITS##_count)(const uint##BITS##_t *x, long long n, SEL_OV vc, \
+                                          SEL_OV vsh, int flt, SEL_FN(oh_planes) *pl, \
+                                          uint64_t cnt[64]) { \
+    const long long W = SEL_OV_BYTES * 8 / BITS; \
+    long long i = 0; \
+    while (i < n) { \
+        SEL_OV o1 = SEL_OV_ZERO(), o2 = o1, o4 = o1, o8 = o1, c16; \
+        unsigned t = 0; \
+        for (int l = 0; l < SEL_OH_LEVELS; l++) pl->sum[l] = SEL_OV_ZERO(); \
+        for (; t < SEL_OH_BLOCKS && i + 16 * W <= n; t++, i += 16 * W) { \
+            SEL_OH_CSA16(SEL_OH_LD##BITS, o1, o2, o4, o8, c16); \
+            SEL_FN(oh_carry)(pl, c16, t); \
+        } \
+        if (t < SEL_OH_BLOCKS && i < n) { \
+            /* Last partial block: absent vectors and lanes count as zero. */ \
+            SEL_OV *oh = pl->row; \
+            int j = 0; \
+            for (; i + W <= n; i += W) oh[j++] = SEL_FN(oh##BITS##_load)(x + i, vc, vsh, flt); \
+            if (i < n) { \
+                uint##BITS##_t pad[SEL_OV_BYTES * 8 / BITS], live[SEL_OV_BYTES * 8 / BITS]; \
+                for (int g = 0; g < (int)W; g++) { pad[g] = 0; live[g] = 0; } \
+                for (int g = 0; g < (int)(n - i); g++) { pad[g] = x[i + g]; live[g] = ~(uint##BITS##_t)0; } \
+                oh[j++] = SEL_OV_AND(SEL_FN(oh##BITS##_load)(pad, vc, vsh, flt), SEL_OV_LD(live)); \
+                ttsort_secure_zero(pad, sizeof pad); \
+                i = n; \
+            } \
+            while (j < 16) oh[j++] = SEL_OV_ZERO(); \
+            SEL_OH_CSA16(SEL_OH_ROW, o1, o2, o4, o8, c16); \
+            SEL_FN(oh_carry)(pl, c16, t); \
+            t++; \
+        } \
+        pl->low[0] = o1; pl->low[1] = o2; pl->low[2] = o4; pl->low[3] = o8; \
+        SEL_FN(oh_flush)(pl, t, BITS, cnt); \
+    } \
+} \
+TTSORT_NOINLINE static uint##BITS##_t SEL_FN(select##BITS##_onehot)(const uint##BITS##_t *x, \
+                                                                    long long n, uint64_t rem_k, int mode) { \
+    const uint##BITS##_t sign = (uint##BITS##_t)(mode == 1 ? 0 : 1) << (BITS - 1); \
+    uint##BITS##_t prefix = 0; \
+    uint64_t cnt[64]; \
+    SEL_FN(oh_planes) pl; \
+    for (int shift = (BITS - 1) / DIGIT * DIGIT; shift >= 0; shift -= DIGIT) { \
+        const SEL_OV vc = SET1(prefix ^ sign), vsh = SET1(shift); \
+        for (int j = 0; j < 64; j++) cnt[j] = 0; \
+        if (mode == 2) SEL_FN(oh##BITS##_count)(x, n, vc, vsh, 1, &pl, cnt); \
+        else           SEL_FN(oh##BITS##_count)(x, n, vc, vsh, 0, &pl, cnt); \
+        prefix |= (uint##BITS##_t)SEL_FN(oh_pick_digit)(cnt, 1 << DIGIT, &rem_k) << shift; \
+    } \
+    ttsort_secure_zero(&pl, sizeof pl); \
+    ttsort_secure_zero(cnt, sizeof cnt); \
+    return prefix; \
+}
+#define SEL_OH_LD32(j) SEL_FN(oh32_load)(x + i + (j) * W, vc, vsh, flt)
+#define SEL_OH_LD64(j) SEL_FN(oh64_load)(x + i + (j) * W, vc, vsh, flt)
+#define SEL_OH_LD16(j) SEL_FN(oh16_load)(x + i + (j) * W, vc, vsh, flt)
+#define SEL_OH_ROW(j) oh[j]
+#if SEL_BACKEND == 3
+#define SEL_OH_SET16(v) _mm512_set1_epi16((int16_t)(v))
+#define SEL_OH_SET32(v) _mm512_set1_epi32((int32_t)(v))
+#define SEL_OH_SET64(v) _mm512_set1_epi64((int64_t)(v))
+#else
+#define SEL_OH_SET32(v) _mm256_set1_epi32((int32_t)(v))
+#define SEL_OH_SET64(v) _mm256_set1_epi64x((int64_t)(v))
+#endif
+SEL_DEF_ONEHOT(32, 5, SEL_OH_SET32)
+SEL_DEF_ONEHOT(64, 6, SEL_OH_SET64)
+#if SEL_BACKEND == 3
+/* 16-bit lanes need AVX-512BW variable shifts, so AVX2 keeps the 2-bit passes. */
+SEL_AINLINE SEL_OV SEL_FN(oh16_load)(const uint16_t *p, SEL_OV vc, SEL_OV vsh, int flt) {
+    (void)flt;
+    return _mm512_sllv_epi16(_mm512_set1_epi16(1), _mm512_srlv_epi16(SEL_OV_XOR(SEL_OV_LD(p), vc), vsh));
+}
+SEL_DEF_ONEHOT(16, 4, SEL_OH_SET16)
+#endif
+#else
+#define SEL_HAS_OH 0
+#define SEL_OH_ALL32 0
 #endif
 
 /* 32-bit key transforms (mode: 0=i32, 1=u32, 2=f32). */
@@ -188,24 +465,6 @@ SEL_AINLINE v128_t SEL_FN(load_u32_w128_m)(const uint32_t *p, v128_t vx, v128_t 
         a3 = ADD_OP(a3, CMP_OP(v0, vt3), a3, v1);                                 \
     }                                                                             \
 } while (0)
-#define SEL_V512_4B_LOOP(GCNT, STEP, FULLM, TOP_SH, CMP_EQ, TEST_M, LOAD_FN) do { \
-    for (; i + 64 <= n; i += 64) {                                                \
-        uint64_t eq = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;                          \
-        for (int g = 0; g < (GCNT); g++) {                                        \
-            __m512i v = LOAD_FN(x + i + g * (STEP), vx);                          \
-            uint64_t me = (shift == (TOP_SH))                                     \
-                ? (FULLM)                                                         \
-                : (uint64_t)CMP_EQ(_mm512_and_si512(v, v_pmask), v_prefix);       \
-            int sh = g * (STEP);                                                  \
-            eq |= me << sh;                                                       \
-            b0 |= (uint64_t)TEST_M(v, v_b0) << sh;                                \
-            b1 |= (uint64_t)TEST_M(v, v_b1) << sh;                                \
-            b2 |= (uint64_t)TEST_M(v, v_b2) << sh;                                \
-            b3 |= (uint64_t)TEST_M(v, v_b3) << sh;                                \
-        }                                                                         \
-        SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);                           \
-    }                                                                             \
-} while (0)
 #elif SEL_BACKEND == 2
 #define SEL_V256_LOOP(W, CMP_OP, SUB_OP, LOAD_EXPR0, LOAD_EXPR1, LIM) do {        \
     for (; i + (2 * (W)) <= (LIM); i += (2 * (W))) {                              \
@@ -224,33 +483,9 @@ SEL_AINLINE v128_t SEL_FN(load_u32_w128_m)(const uint32_t *p, v128_t vx, v128_t 
         a3 = SUB_OP(a3, CMP_OP(vt3, v0));                                         \
     }                                                                             \
 } while (0)
-#define SEL_V256_4B_LOOP(GCNT, STEP, TOP_SH, CMP_EQ, SLLI, ADD, CAST_F, MOVEMASK, LOAD_FN) do { \
-    for (; i + 64 <= n; i += 64) {                                                \
-        uint64_t eq = (shift == (TOP_SH)) ? ~0ULL : 0ULL;                         \
-        uint64_t b0 = 0, b1 = 0, b2 = 0, b3 = 0;                                  \
-        for (int g = 0; g < (GCNT); g++) {                                        \
-            __m256i v = LOAD_FN(x + i + g * (STEP), vx);                          \
-            int sh = g * (STEP);                                                  \
-            if (shift != (TOP_SH)) {                                              \
-                uint64_t me = (uint64_t)(uint32_t)MOVEMASK(                       \
-                    CAST_F(CMP_EQ(_mm256_and_si256(v, v_pmask), v_prefix)));      \
-                eq |= me << sh;                                                   \
-            }                                                                     \
-            __m256i vs = SLLI(v, lsh);                                            \
-            uint64_t m3 = (uint64_t)(uint32_t)MOVEMASK(CAST_F(vs));               \
-            vs = ADD(vs, vs);                                                     \
-            uint64_t m2 = (uint64_t)(uint32_t)MOVEMASK(CAST_F(vs));               \
-            vs = ADD(vs, vs);                                                     \
-            uint64_t m1 = (uint64_t)(uint32_t)MOVEMASK(CAST_F(vs));               \
-            vs = ADD(vs, vs);                                                     \
-            uint64_t m0 = (uint64_t)(uint32_t)MOVEMASK(CAST_F(vs));               \
-            b0 |= m0 << sh; b1 |= m1 << sh; b2 |= m2 << sh; b3 |= m3 << sh;       \
-        }                                                                         \
-        SEL_FN(minterm_accum)(eq, b0, b1, b2, b3, cnt);                           \
-    }                                                                             \
-} while (0)
 #endif
 
+#if !SEL_OH_ALL32
 /* 2-bit (4-way) vector-accumulator 32-bit selection (16 passes). */
 TTSORT_NOINLINE static uint32_t SEL_FN(select32_4a)(const uint32_t *x, long long n, uint64_t target, int mode) {
     uint32_t xmask = (mode == 1) ? 0u : 0x80000000u;
@@ -400,6 +635,7 @@ TTSORT_NOINLINE static uint32_t SEL_FN(select32_4a)(const uint32_t *x, long long
     }
     return prefix;
 }
+#endif
 
 /* 4-bit (16-way) bit-sliced 32-bit selection (8 passes). */
 #if SEL_HAS_4B
@@ -414,36 +650,7 @@ TTSORT_NOINLINE static uint32_t SEL_FN(select32_4b)(const uint32_t *x, long long
         memset(cnt, 0, sizeof cnt);
         long long i = 0;
 
-#if SEL_BACKEND == 3
-        __m512i vx = _mm512_set1_epi32((int32_t)xmask);
-        __m512i v_pmask  = _mm512_set1_epi32((int32_t)pmask);
-        __m512i v_prefix = _mm512_set1_epi32((int32_t)prefix);
-        __m512i v_b0 = _mm512_set1_epi32((int32_t)(1u << shift));
-        __m512i v_b1 = _mm512_set1_epi32((int32_t)(2u << shift));
-        __m512i v_b2 = _mm512_set1_epi32((int32_t)(4u << shift));
-        __m512i v_b3 = _mm512_set1_epi32((int32_t)(8u << shift));
-        if (mode == 2) {
-            SEL_V512_4B_LOOP(4, 16, 0xFFFFULL, 28, _mm512_cmpeq_epi32_mask,
-                             _mm512_test_epi32_mask, SEL_FN(load_u32_v512_flt));
-        } else {
-            SEL_V512_4B_LOOP(4, 16, 0xFFFFULL, 28, _mm512_cmpeq_epi32_mask,
-                             _mm512_test_epi32_mask, SEL_FN(load_u32_v512_int));
-        }
-#elif SEL_BACKEND == 2
-        __m256i vx = _mm256_set1_epi32((int32_t)xmask);
-        __m256i v_pmask  = _mm256_set1_epi32((int32_t)pmask);
-        __m256i v_prefix = _mm256_set1_epi32((int32_t)prefix);
-        int lsh = 28 - shift;
-        if (mode == 2) {
-            SEL_V256_4B_LOOP(8, 8, 28, _mm256_cmpeq_epi32, _mm256_slli_epi32,
-                             _mm256_add_epi32, _mm256_castsi256_ps, _mm256_movemask_ps,
-                             SEL_FN(load_u32_v256_flt));
-        } else {
-            SEL_V256_4B_LOOP(8, 8, 28, _mm256_cmpeq_epi32, _mm256_slli_epi32,
-                             _mm256_add_epi32, _mm256_castsi256_ps, _mm256_movemask_ps,
-                             SEL_FN(load_v256_xor));
-        }
-#elif SEL_BACKEND == 4
+#if SEL_BACKEND == 4
         static const uint32_t bitw4[4] = {1u, 2u, 4u, 8u};
         uint32x4_t v_bw = vld1q_u32(bitw4);
         uint32x4_t vx = vdupq_n_u32(xmask), vf = vdupq_n_u32(fmask);
@@ -548,25 +755,41 @@ static uint32_t SEL_FN(select32_dispatch)(const uint32_t *x, long long n, long l
     if (n <= 0) return 0u;
     if (k < 0) k = 0;
     if (k >= n) k = n - 1;
+#if SEL_OH_ALL32
+    uint32_t r = SEL_FN(select32_onehot)(x, n, (uint64_t)k, mode);
+    ttsort_wipe_spills_4096();
+    return r;
+#else
+#if SEL_HAS_OH
+    if (n >= SEL_OH_MIN_N) {
+        uint32_t r = SEL_FN(select32_onehot)(x, n, (uint64_t)k, mode);
+        ttsort_wipe_spills_4096();
+        return r;
+    }
+#endif
 #if SEL_HAS_4B
     if (n >= SEL_4B_MIN_N_32) return SEL_FN(select32_4b)(x, n, (uint64_t)k, mode);
 #endif
     return SEL_FN(select32_4a)(x, n, (uint64_t)k, mode);
+#endif
 }
 
 int32_t SEL_FN(int32_select)(const int32_t *x, long long n, long long k) {
     if (n <= 0) return 0;
+    SEL_TRY_SORTED(int32_t, int32);
     uint32_t u = SEL_FN(select32_dispatch)((const uint32_t *)x, n, k, 0);
     return (int32_t)(u ^ 0x80000000u);
 }
 
 uint32_t SEL_FN(uint32_select)(const uint32_t *x, long long n, long long k) {
     if (n <= 0) return 0u;
+    SEL_TRY_SORTED(uint32_t, uint32);
     return SEL_FN(select32_dispatch)(x, n, k, 1);
 }
 
 float SEL_FN(float32_select)(const float *x, long long n, long long k) {
     if (n <= 0) return 0.0f;
+    SEL_TRY_SORTED(float, float32);
     uint32_t o = SEL_FN(select32_dispatch)((const uint32_t *)x, n, k, 2);
     return ttsort_ord_u32_to_f32(o);
 }
@@ -776,36 +999,7 @@ TTSORT_NOINLINE static uint64_t SEL_FN(select64_4b)(const uint64_t *x, long long
         memset(cnt, 0, sizeof cnt);
         long long i = 0;
 
-#if SEL_BACKEND == 3
-        __m512i vx = _mm512_set1_epi64((int64_t)xmask);
-        __m512i v_pmask  = _mm512_set1_epi64((int64_t)pmask);
-        __m512i v_prefix = _mm512_set1_epi64((int64_t)prefix);
-        __m512i v_b0 = _mm512_set1_epi64((int64_t)(1ULL << shift));
-        __m512i v_b1 = _mm512_set1_epi64((int64_t)(2ULL << shift));
-        __m512i v_b2 = _mm512_set1_epi64((int64_t)(4ULL << shift));
-        __m512i v_b3 = _mm512_set1_epi64((int64_t)(8ULL << shift));
-        if (mode == 2) {
-            SEL_V512_4B_LOOP(8, 8, 0xFFULL, 60, _mm512_cmpeq_epi64_mask,
-                             _mm512_test_epi64_mask, SEL_FN(load_u64_v512_flt));
-        } else {
-            SEL_V512_4B_LOOP(8, 8, 0xFFULL, 60, _mm512_cmpeq_epi64_mask,
-                             _mm512_test_epi64_mask, SEL_FN(load_u64_v512_int));
-        }
-#elif SEL_BACKEND == 2
-        __m256i vx = _mm256_set1_epi64x((int64_t)xmask);
-        __m256i v_pmask  = _mm256_set1_epi64x((int64_t)pmask);
-        __m256i v_prefix = _mm256_set1_epi64x((int64_t)prefix);
-        int lsh = 60 - shift;
-        if (mode == 2) {
-            SEL_V256_4B_LOOP(16, 4, 60, _mm256_cmpeq_epi64, _mm256_slli_epi64,
-                             _mm256_add_epi64, _mm256_castsi256_pd, _mm256_movemask_pd,
-                             SEL_FN(load_u64_v256_flt));
-        } else {
-            SEL_V256_4B_LOOP(16, 4, 60, _mm256_cmpeq_epi64, _mm256_slli_epi64,
-                             _mm256_add_epi64, _mm256_castsi256_pd, _mm256_movemask_pd,
-                             SEL_FN(load_v256_xor));
-        }
-#elif SEL_BACKEND == 4
+#if SEL_BACKEND == 4
         static const uint64_t bitw2[2] = {1ULL, 2ULL};
         uint64x2_t v_bw = vld1q_u64(bitw2);
         uint64x2_t vx = vdupq_n_u64(xmask), vf = vdupq_n_u64(fmask);
@@ -910,6 +1104,13 @@ static uint64_t SEL_FN(select64_dispatch)(const uint64_t *x, long long n, long l
     if (n <= 0) return 0ULL;
     if (k < 0) k = 0;
     if (k >= n) k = n - 1;
+#if SEL_HAS_OH
+    if (n >= SEL_OH_MIN_N) {
+        uint64_t r = SEL_FN(select64_onehot)(x, n, (uint64_t)k, mode);
+        ttsort_wipe_spills_4096();
+        return r;
+    }
+#endif
 #if SEL_HAS_4B
     if (n >= SEL_4B_MIN_N_64) return SEL_FN(select64_4b)(x, n, (uint64_t)k, mode);
 #endif
@@ -918,17 +1119,20 @@ static uint64_t SEL_FN(select64_dispatch)(const uint64_t *x, long long n, long l
 
 int64_t SEL_FN(int64_select)(const int64_t *x, long long n, long long k) {
     if (n <= 0) return 0;
+    SEL_TRY_SORTED(int64_t, int64);
     uint64_t u = SEL_FN(select64_dispatch)((const uint64_t *)x, n, k, 0);
     return (int64_t)(u ^ 0x8000000000000000ULL);
 }
 
 uint64_t SEL_FN(uint64_select)(const uint64_t *x, long long n, long long k) {
     if (n <= 0) return 0ULL;
+    SEL_TRY_SORTED(uint64_t, uint64);
     return SEL_FN(select64_dispatch)(x, n, k, 1);
 }
 
 double SEL_FN(float64_select)(const double *x, long long n, long long k) {
     if (n <= 0) return 0.0;
+    SEL_TRY_SORTED(double, float64);
     uint64_t o = SEL_FN(select64_dispatch)((const uint64_t *)x, n, k, 2);
     return ttsort_ord_u64_to_f64(o);
 }
@@ -1066,35 +1270,74 @@ TTSORT_NOINLINE static uint16_t SEL_FN(select16_4a)(const uint16_t *x, long long
     return (uint16_t)prefix;
 }
 
+static uint16_t SEL_FN(select16_dispatch)(const uint16_t *x, long long n, long long k, int is_signed) {
+#if SEL_BACKEND == 3
+    if (n >= SEL_OH_MIN_N_16) {
+        uint16_t r = SEL_FN(select16_onehot)(x, n, (uint64_t)(k < 0 ? 0 : (k >= n ? n - 1 : k)), is_signed ? 0 : 1);
+        ttsort_wipe_spills_4096();
+        return r;
+    }
+#endif
+    return SEL_FN(select16_4a)(x, n, k, is_signed);
+}
+
 int16_t SEL_FN(int16_select)(const int16_t *x, long long n, long long k) {
     if (n <= 0) return 0;
-    uint16_t u = SEL_FN(select16_4a)((const uint16_t *)x, n, k, 1);
+    uint16_t u = SEL_FN(select16_dispatch)((const uint16_t *)x, n, k, 1);
     return (int16_t)(uint16_t)(u ^ 0x8000u);
 }
 
 uint16_t SEL_FN(uint16_select)(const uint16_t *x, long long n, long long k) {
     if (n <= 0) return 0u;
-    return SEL_FN(select16_4a)(x, n, k, 0);
+    return SEL_FN(select16_dispatch)(x, n, k, 0);
 }
 
 #ifdef SEL_V512_LOOP
 #undef SEL_V512_LOOP
 #endif
-#ifdef SEL_V512_4B_LOOP
-#undef SEL_V512_4B_LOOP
-#endif
 #ifdef SEL_V256_LOOP
 #undef SEL_V256_LOOP
-#endif
-#ifdef SEL_V256_4B_LOOP
-#undef SEL_V256_4B_LOOP
 #endif
 #undef SEL_CAT2
 #undef SEL_CAT
 #undef SEL_FN
 #undef SEL_AINLINE
 #undef SEL_HAS_4B
+#undef SEL_TRY_SORTED
+#ifdef SEL_SORT_BYTES
+#undef SEL_SORT_BYTES
+#undef SEL_SORT_MAX_N
+#undef SEL_SORT_N
+#undef SEL_DEF_SORTED
+#undef SEL_HIDE_PTR
+#endif
+#undef SEL_OH_ALL32
 #undef SEL_4B_MIN_N_32
 #undef SEL_4B_MIN_N_64
 #undef SEL_PFX
 #undef SEL_BACKEND
+#if SEL_HAS_OH
+#undef SEL_OH_MIN_N
+#undef SEL_OH_MIN_N_16
+#undef SEL_OV
+#undef SEL_OV_BYTES
+#undef SEL_OV_LD
+#undef SEL_OV_ZERO
+#undef SEL_OV_XOR
+#undef SEL_OV_AND
+#undef SEL_OV_SRL
+#undef SEL_OV_SLL
+#undef SEL_OV_SET16
+#undef SEL_OH_BLOCKS
+#undef SEL_OH_LEVELS
+#undef SEL_OH_CSA16
+#undef SEL_DEF_ONEHOT
+#undef SEL_OH_LD16
+#undef SEL_OH_LD32
+#undef SEL_OH_LD64
+#undef SEL_OH_ROW
+#undef SEL_OH_SET16
+#undef SEL_OH_SET32
+#undef SEL_OH_SET64
+#endif
+#undef SEL_HAS_OH

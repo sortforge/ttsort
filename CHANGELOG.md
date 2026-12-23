@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Sped up selection and compaction. Selection counts ranks with carry-save adders, and compaction moves wider blocks per step.
+- Selection clears the stack area where its kernels spill registers. This lowers what is left on the stack but does not remove all of it.
+- Added a portable build to the test and coverage targets.
+
 ## 0.3.1 - 2026-12-21
 
 - fix(avx512): remove heap allocations from 16-, 32-, and 64-bit sorts
